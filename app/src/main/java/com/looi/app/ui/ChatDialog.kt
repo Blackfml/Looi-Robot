@@ -8,6 +8,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -23,12 +24,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -42,7 +46,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -51,12 +54,15 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -67,16 +73,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.looi.app.model.LooiBehavior
 import com.looi.app.model.LooiMood
@@ -93,6 +97,7 @@ private val chatSuggestions = listOf(
     "Boa noite"
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatDialog(
     messages: List<ChatMessage>,
@@ -100,16 +105,23 @@ fun ChatDialog(
     behavior: LooiBehavior?,
     phrase: String,
     thinking: Boolean,
+    voiceNotice: String? = null,
     onSend: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onRobotTap: () -> Unit = {},
+    onRobotLongPress: () -> Unit = {},
+    onRobotDoubleTap: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var input by rememberSaveable { mutableStateOf("") }
     var listening by remember { mutableStateOf(false) }
     var partial by remember { mutableStateOf("") }
     var voiceHint by remember { mutableStateOf<String?>(null) }
+    var listenGeneration by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
     val currentOnSend by rememberUpdatedState(onSend)
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
     val recognizer = remember {
         runCatching {
@@ -132,6 +144,23 @@ fun ChatDialog(
         }
     }
 
+    fun sendText(raw: String) {
+        val text = raw.trim()
+        if (text.isEmpty()) return
+        if (listening) {
+            listening = false
+            listenGeneration++
+            try {
+                recognizer?.cancel()
+            } catch (_: Exception) {
+            }
+        }
+        input = ""
+        partial = ""
+        voiceHint = null
+        currentOnSend(text)
+    }
+
     fun beginListening() {
         val r = recognizer
         if (r == null) {
@@ -142,6 +171,7 @@ fun ChatDialog(
             ).show()
             return
         }
+        listenGeneration++
         voiceHint = null
         partial = ""
         try {
@@ -158,6 +188,7 @@ fun ChatDialog(
     }
 
     fun stopListening() {
+        listenGeneration++
         listening = false
         partial = ""
         try {
@@ -191,6 +222,7 @@ fun ChatDialog(
     }
 
     fun close() {
+        listenGeneration++
         listening = false
         partial = ""
         try {
@@ -200,14 +232,7 @@ fun ChatDialog(
         onDismiss()
     }
 
-    fun submit() {
-        val text = input.trim()
-        if (text.isNotEmpty()) {
-            if (listening) stopListening()
-            onSend(text)
-            input = ""
-        }
-    }
+    BackHandler(onBack = { close() })
 
     DisposableEffect(recognizer) {
         if (recognizer != null) {
@@ -220,6 +245,7 @@ fun ChatDialog(
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
                 override fun onPartialResults(partialResults: Bundle?) {
+                    if (!listening) return
                     val text = partialResults
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
@@ -228,6 +254,11 @@ fun ChatDialog(
                 }
 
                 override fun onResults(results: Bundle?) {
+                    if (!listening) {
+                        partial = ""
+                        return
+                    }
+                    listenGeneration++
                     listening = false
                     partial = ""
                     val spoken = results
@@ -236,7 +267,7 @@ fun ChatDialog(
                         .orEmpty()
                         .trim()
                     if (spoken.isNotEmpty()) {
-                        currentOnSend(spoken)
+                        sendText(spoken)
                     } else {
                         voiceHint = "Não entendi direitinho. Pode falar de novo?"
                     }
@@ -244,10 +275,16 @@ fun ChatDialog(
 
                 override fun onError(error: Int) {
                     if (error == SpeechRecognizer.ERROR_CLIENT) return
-                    val wasListening = listening
+                    if (!listening) return
+                    listenGeneration++
                     listening = false
                     partial = ""
-                    if (!wasListening) return
+                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                        try {
+                            recognizer.cancel()
+                        } catch (_: Exception) {
+                        }
+                    }
                     voiceHint = when (error) {
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Sem permissão do microfone."
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
@@ -255,6 +292,8 @@ fun ChatDialog(
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                             "Sem conexão para reconhecer a voz. Tente digitar."
                         SpeechRecognizer.ERROR_AUDIO -> "Deu um probleminha no microfone."
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                            "Microfone ocupado. Espere um instante e tente de novo."
                         else -> "Não consegui te ouvir agora. Tente de novo ou digite."
                     }
                 }
@@ -288,6 +327,10 @@ fun ChatDialog(
         listening -> if (partial.isNotBlank()) partial else "Estou ouvindo... pode falar!"
         else -> phrase
     }
+    val hint = when {
+        listening -> "Toque no botão vermelho para parar"
+        else -> voiceHint
+    }
 
     val micPulse by rememberInfiniteTransition(label = "micPulse").animateFloat(
         initialValue = 0.3f,
@@ -300,66 +343,96 @@ fun ChatDialog(
     )
     val micTint = if (listening) Color(0xFFFF7A90) else LooiColors.Cyan
 
-    Dialog(
-        onDismissRequest = { close() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF05070B))
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
         ) {
-            Column(
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Conversar com o LOOI",
+                        color = LooiColors.TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = when {
+                            listening -> "Ouvindo você..."
+                            thinking -> "Pensando..."
+                            else -> "Humor: ${displayBehavior?.label ?: displayMood.label}"
+                        },
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(LooiColors.Surface2)
+                        .clickable { close() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Fechar",
+                        tint = LooiColors.TextSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            if (imeVisible) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp)
-                        .padding(top = 8.dp, bottom = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    RobotStage(
+                        mood = displayMood,
+                        behavior = displayBehavior,
+                        modifier = Modifier.size(width = 120.dp, height = 96.dp),
+                        onTap = onRobotTap,
+                        onLongPress = onRobotLongPress,
+                        onDoubleTap = onRobotDoubleTap
+                    )
+                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "Conversar com o LOOI",
-                            color = LooiColors.TextPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
+                        SpeechBubble(
+                            phrase = displayPhrase,
+                            accent = accent,
+                            thinking = thinking && !listening,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        Text(
-                            text = when {
-                                listening -> "Ouvindo você..."
-                                thinking -> "Pensando..."
-                                else -> "Humor: ${displayBehavior?.label ?: displayMood.label}"
-                            },
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(LooiColors.Surface2)
-                            .clickable { close() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Fechar",
-                            tint = LooiColors.TextSecondary,
-                            modifier = Modifier.size(19.dp)
-                        )
+                        if (hint != null) {
+                            Text(
+                                text = hint,
+                                color = if (listening) accent else LooiColors.TextMuted,
+                                fontSize = 10.5.sp,
+                                textAlign = TextAlign.Start,
+                                maxLines = 2,
+                                modifier = Modifier.padding(top = 3.dp)
+                            )
+                        }
                     }
                 }
+            } else {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -378,12 +451,11 @@ fun ChatDialog(
                         behavior = displayBehavior,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
+                            .weight(1f),
+                        onTap = onRobotTap,
+                        onLongPress = onRobotLongPress,
+                        onDoubleTap = onRobotDoubleTap
                     )
-                    val hint = when {
-                        listening -> "Toque no botão vermelho para parar"
-                        else -> voiceHint
-                    }
                     if (hint != null) {
                         Text(
                             text = hint,
@@ -394,163 +466,174 @@ fun ChatDialog(
                         )
                     }
                 }
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1.15f),
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                    color = Color(0xFF0D1117),
-                    border = BorderStroke(1.dp, Color(0xFF1F2630))
-                ) {
-                    Column(Modifier.fillMaxSize()) {
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(if (imeVisible) 1f else 1.15f),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = Color(0xFF0D1117),
+                border = BorderStroke(1.dp, Color(0xFF1F2630))
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 9.dp)
+                            .width(42.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xFF2C3440))
+                            .align(Alignment.CenterHorizontally)
+                    )
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        items(messages, key = { it.id }) { message ->
+                            MessageBubble(message = message, accent = accent)
+                        }
+                        if (thinking && !listening) {
+                            item(key = "typing") {
+                                ThinkingBubble(accent = accent, text = "LOOI está pensando...")
+                            }
+                        }
+                        if (listening) {
+                            item(key = "listening") {
+                                ThinkingBubble(
+                                    accent = accent,
+                                    text = if (partial.isNotBlank()) "Ouvindo: $partial" else "LOOI está ouvindo..."
+                                )
+                            }
+                        }
+                    }
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 9.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(chatSuggestions) { suggestion ->
+                            Surface(
+                                onClick = { sendText(suggestion) },
+                                shape = RoundedCornerShape(50),
+                                color = LooiColors.Surface2,
+                                border = BorderStroke(1.dp, LooiColors.Stroke)
+                            ) {
+                                Text(
+                                    text = suggestion,
+                                    color = LooiColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (voiceNotice != null) {
+                        Text(
+                            text = voiceNotice,
+                            color = LooiColors.Amber,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .padding(bottom = 6.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Box(
                             modifier = Modifier
-                                .padding(top = 9.dp)
-                                .width(42.dp)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xFF2C3440))
-                                .align(Alignment.CenterHorizontally)
-                        )
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(9.dp)
-                        ) {
-                            items(messages, key = { it.id }) { message ->
-                                MessageBubble(message = message, accent = accent)
-                            }
-                            if (thinking && !listening) {
-                                item(key = "typing") {
-                                    ThinkingBubble(accent = accent, text = "LOOI está pensando...")
-                                }
-                            }
-                            if (listening) {
-                                item(key = "listening") {
-                                    ThinkingBubble(
-                                        accent = accent,
-                                        text = if (partial.isNotBlank()) "Ouvindo: $partial" else "LOOI está ouvindo..."
-                                    )
-                                }
-                            }
-                        }
-                        LazyRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 9.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(chatSuggestions) { suggestion ->
-                                Surface(
-                                    onClick = {
-                                        if (listening) stopListening()
-                                        onSend(suggestion)
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (listening) {
+                                        micTint.copy(alpha = 0.16f + 0.24f * micPulse)
+                                    } else {
+                                        LooiColors.Surface2
+                                    }
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (listening) {
+                                        micTint.copy(alpha = 0.55f + 0.45f * micPulse)
+                                    } else {
+                                        LooiColors.Stroke
                                     },
-                                    shape = RoundedCornerShape(50),
-                                    color = LooiColors.Surface2,
-                                    border = BorderStroke(1.dp, LooiColors.Stroke)
-                                ) {
-                                    Text(
-                                        text = suggestion,
-                                        color = LooiColors.TextSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .padding(bottom = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                    shape = CircleShape
+                                )
+                                .clickable { toggleVoice() },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (listening) {
-                                            micTint.copy(alpha = 0.16f + 0.24f * micPulse)
-                                        } else {
-                                            LooiColors.Surface2
-                                        }
-                                    )
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (listening) {
-                                            micTint.copy(alpha = 0.55f + 0.45f * micPulse)
-                                        } else {
-                                            LooiColors.Stroke
-                                        },
-                                        shape = CircleShape
-                                    )
-                                    .clickable { toggleVoice() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (listening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                    contentDescription = if (listening) "Parar de ouvir" else "Falar por voz",
-                                    tint = micTint,
-                                    modifier = Modifier.size(20.dp)
+                            Icon(
+                                imageVector = if (listening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                contentDescription = if (listening) "Parar de ouvir" else "Falar por voz",
+                                tint = micTint,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(
+                            value = input,
+                            onValueChange = { input = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = {
+                                Text(
+                                    text = "Digite ou fale...",
+                                    color = LooiColors.TextMuted,
+                                    fontSize = 14.sp
                                 )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            val fieldShape = RoundedCornerShape(22.dp)
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(fieldShape)
-                                    .background(LooiColors.Surface1)
-                                    .border(1.dp, LooiColors.Stroke, fieldShape)
-                                    .padding(horizontal = 15.dp, vertical = 12.dp)
-                            ) {
-                                if (input.isEmpty()) {
-                                    Text(
-                                        text = "Digite ou fale...",
-                                        color = LooiColors.TextMuted,
-                                        fontSize = 14.sp
-                                    )
-                                }
-                                BasicTextField(
-                                    value = input,
-                                    onValueChange = { input = it },
-                                    textStyle = TextStyle(color = LooiColors.TextPrimary, fontSize = 14.sp),
-                                    cursorBrush = SolidColor(LooiColors.Cyan),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    maxLines = 4,
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                    keyboardActions = KeyboardActions(onSend = { submit() })
+                            },
+                            textStyle = TextStyle(color = LooiColors.TextPrimary, fontSize = 14.sp),
+                            shape = RoundedCornerShape(22.dp),
+                            maxLines = 4,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = LooiColors.TextPrimary,
+                                unfocusedTextColor = LooiColors.TextPrimary,
+                                cursorColor = LooiColors.Cyan,
+                                focusedContainerColor = LooiColors.Surface1,
+                                unfocusedContainerColor = LooiColors.Surface1,
+                                focusedBorderColor = LooiColors.Cyan.copy(alpha = 0.75f),
+                                unfocusedBorderColor = LooiColors.Stroke,
+                                focusedPlaceholderColor = LooiColors.TextMuted,
+                                unfocusedPlaceholderColor = LooiColors.TextMuted
+                            ),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { sendText(input) })
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (input.isNotBlank()) {
+                                        Brush.linearGradient(listOf(Color(0xFF6FF4FF), Color(0xFF3FA9FF)))
+                                    } else {
+                                        androidx.compose.ui.graphics.SolidColor(LooiColors.Surface2)
+                                    }
                                 )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (input.isNotBlank()) {
-                                            Brush.linearGradient(listOf(Color(0xFF6FF4FF), Color(0xFF3FA9FF)))
-                                        } else {
-                                            SolidColor(LooiColors.Surface2)
-                                        }
-                                    )
-                                    .clickable { submit() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Send,
-                                    contentDescription = "Enviar",
-                                    tint = if (input.isNotBlank()) LooiColors.Ink else LooiColors.TextMuted,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
+                                .clickable(enabled = input.isNotBlank()) { sendText(input) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Send,
+                                contentDescription = "Enviar",
+                                tint = if (input.isNotBlank()) LooiColors.Ink else LooiColors.TextMuted,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                     }
                 }

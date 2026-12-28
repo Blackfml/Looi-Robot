@@ -2,14 +2,9 @@ package com.looi.app.robot
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -32,7 +27,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,16 +80,19 @@ fun RobotStage(
     val tilt by animateFloatAsState(motion.tiltDeg, spring(dampingRatio = 0.45f, stiffness = 180f), label = "tilt")
     val lower by animateFloatAsState(motion.lowerUnits, tween(520), label = "lower")
 
-    val transition = rememberInfiniteTransition(label = "robot")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = motion.durationMs.coerceAtLeast(180), easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "phase"
-    )
+    val durationMsState by rememberUpdatedState(motion.durationMs.coerceAtLeast(180).toFloat())
+    var phase by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        var last = withFrameNanos { it }
+        while (isActive) {
+            withFrameNanos { now ->
+                val dtMs = ((now - last) / 1_000_000f).coerceAtLeast(0f)
+                last = now
+                val duration = durationMsState.coerceAtLeast(180f)
+                phase = (phase + dtMs / duration) % 1f
+            }
+        }
+    }
 
     var blink by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(motion.blinkEnabled) {
@@ -209,6 +209,7 @@ fun MiniFace(
     effect: EffectStyle = EffectStyle.NONE
 ) {
     val spec = remember(style) { faceSpec(style) }
+    val faceEffect = if (style == ExprStyle.SAD) EffectStyle.TEAR else effect
     Canvas(modifier) {
         val radius = CornerRadius(16.dp.toPx())
         drawRoundRect(
@@ -238,7 +239,7 @@ fun MiniFace(
                     accent = accent,
                     phase = 0f,
                     blink = 0f,
-                    effect = effect
+                    effect = faceEffect
                 )
             }
         }

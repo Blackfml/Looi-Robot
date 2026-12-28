@@ -20,6 +20,16 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
 
+private val paintTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    isSubpixelText = true
+}
+
+private val typefaceBold: android.graphics.Typeface =
+    android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+
+private val typefaceNormal: android.graphics.Typeface =
+    android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.NORMAL)
+
 internal fun DrawScope.drawPaintText(
     text: String,
     x: Float,
@@ -31,19 +41,13 @@ internal fun DrawScope.drawPaintText(
     letterSpacing: Float = 0f,
     alpha: Float = 1f
 ) {
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        this.color = color.toArgb()
-        textSize = size
-        textAlign = align
-        typeface = android.graphics.Typeface.create(
-            android.graphics.Typeface.DEFAULT,
-            if (bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL
-        )
-        this.letterSpacing = letterSpacing
-        this.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt()
-        isSubpixelText = true
-    }
-    drawContext.canvas.nativeCanvas.drawText(text, x, y, paint)
+    paintTextPaint.color = color.toArgb()
+    paintTextPaint.textSize = size
+    paintTextPaint.textAlign = align
+    paintTextPaint.typeface = if (bold) typefaceBold else typefaceNormal
+    paintTextPaint.letterSpacing = letterSpacing
+    paintTextPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt()
+    drawContext.canvas.nativeCanvas.drawText(text, x, y, paintTextPaint)
 }
 
 internal fun DrawScope.drawEffects(effect: EffectStyle, accent: Color, phase: Float) {
@@ -242,9 +246,8 @@ private fun DrawScope.drawNoteGlyph(x: Float, y: Float, s: Float, color: Color, 
     drawPath(flag, color = color, alpha = alpha, style = Stroke(width = s * 0.14f, cap = StrokeCap.Round))
 }
 
-private fun DrawScope.drawThought(accent: Color, phase: Float) {
-    val oy = sin(phase * 2f * PI.toFloat()) * 4f
-    val circles = listOf(Triple(44f, 42f + oy, 15f), Triple(64f, 34f + oy, 19f), Triple(86f, 44f + oy, 14f), Triple(64f, 52f + oy, 17f))
+private val thoughtCloudBase: Path by lazy {
+    val circles = listOf(Triple(44f, 42f, 15f), Triple(64f, 34f, 19f), Triple(86f, 44f, 14f), Triple(64f, 52f, 17f))
     var cloud = Path().apply {
         val (x, y, r) = circles[0]
         addOval(Rect(Offset(x - r, y - r), Size(r * 2f, r * 2f)))
@@ -256,15 +259,22 @@ private fun DrawScope.drawThought(accent: Color, phase: Float) {
         merged.op(cloud, other, PathOperation.Union)
         cloud = merged
     }
-    drawPath(cloud, color = Color(0xFF0F1624), alpha = 0.94f)
-    drawPath(cloud, color = accent.copy(alpha = 0.80f), style = Stroke(width = 3f))
-    drawCircle(color = Color(0xFF0F1624), radius = 5f, center = Offset(102f, 60f + oy))
-    drawCircle(color = accent.copy(alpha = 0.80f), radius = 5f, center = Offset(102f, 60f + oy), style = Stroke(width = 2.5f))
-    drawCircle(color = Color(0xFF0F1624), radius = 3.2f, center = Offset(112f, 72f + oy))
-    drawCircle(color = accent.copy(alpha = 0.70f), radius = 3.2f, center = Offset(112f, 72f + oy), style = Stroke(width = 2f))
-    for (i in 0..2) {
-        val glow = 0.35f + 0.65f * (0.5f + 0.5f * sin((phase * 1.5f - i * 0.16f) * 2f * PI.toFloat()))
-        drawCircle(color = accent, alpha = glow, radius = 3.6f, center = Offset(54f + i * 13f, 44f + oy))
+    cloud
+}
+
+private fun DrawScope.drawThought(accent: Color, phase: Float) {
+    val oy = sin(phase * 2f * PI.toFloat()) * 4f
+    withTransform({ translate(left = 0f, top = oy) }) {
+        drawPath(thoughtCloudBase, color = Color(0xFF0F1624), alpha = 0.94f)
+        drawPath(thoughtCloudBase, color = accent.copy(alpha = 0.80f), style = Stroke(width = 3f))
+        drawCircle(color = Color(0xFF0F1624), radius = 5f, center = Offset(102f, 60f))
+        drawCircle(color = accent.copy(alpha = 0.80f), radius = 5f, center = Offset(102f, 60f), style = Stroke(width = 2.5f))
+        drawCircle(color = Color(0xFF0F1624), radius = 3.2f, center = Offset(112f, 72f))
+        drawCircle(color = accent.copy(alpha = 0.70f), radius = 3.2f, center = Offset(112f, 72f), style = Stroke(width = 2f))
+        for (i in 0..2) {
+            val glow = 0.35f + 0.65f * (0.5f + 0.5f * sin((phase * 1.5f - i * 0.16f) * 2f * PI.toFloat()))
+            drawCircle(color = accent, alpha = glow, radius = 3.6f, center = Offset(54f + i * 13f, 44f))
+        }
     }
 }
 

@@ -60,7 +60,7 @@ internal fun faceSpec(style: ExprStyle): FaceSpec = when (style) {
     ExprStyle.SARCASTIC -> FaceSpec(EyeShape.HALF, EyeShape.DOME, mouth = MouthStyle.SMIRK, lookX = 0.6f, brows = BrowStyle.ONE_UP)
     ExprStyle.SUSPICIOUS -> FaceSpec(EyeShape.HALF, mouth = MouthStyle.FLAT, lookX = -0.8f, brows = BrowStyle.LOW)
     ExprStyle.COMPETITIVE -> FaceSpec(EyeShape.DOME, mouth = MouthStyle.SMIRK, lookX = 0.25f, brows = BrowStyle.DETERMINED)
-    ExprStyle.AFFECTIONATE -> FaceSpec(EyeShape.ARC_UP, mouth = MouthStyle.SMILE, blush = 0.85f)
+    ExprStyle.AFFECTIONATE -> FaceSpec(EyeShape.HEART, mouth = MouthStyle.SMILE, blush = 0.85f)
     ExprStyle.MISCHIEVOUS -> FaceSpec(EyeShape.ARC_UP, EyeShape.DOME, mouth = MouthStyle.FANGS, blush = 0.35f, brows = BrowStyle.ONE_UP)
 }
 
@@ -176,8 +176,8 @@ private fun DrawScope.drawDomeEye(cx: Float, cy: Float, w: Float, h: Float, eye:
     )
     drawOval(
         color = Color.White.copy(alpha = 0.92f),
-        topLeft = Offset(cx - w * 0.27f, top + h * 0.14f),
-        size = Size(w * 0.30f, h * 0.22f)
+        topLeft = Offset(cx - w * 0.29f, top + h * 0.13f),
+        size = Size(w * 0.36f, h * 0.26f)
     )
     drawCircle(
         color = Color.White.copy(alpha = 0.45f),
@@ -261,7 +261,7 @@ private fun DrawScope.drawHeartEye(cx: Float, cy: Float, eye: Color, eyeBase: Co
     drawOval(
         color = Color.White.copy(alpha = 0.85f),
         topLeft = Offset(cx - r * 0.52f, cy - r * 0.45f),
-        size = Size(r * 34f / 100f, r * 22f / 100f)
+        size = Size(r * 0.44f, r * 0.28f)
     )
 }
 

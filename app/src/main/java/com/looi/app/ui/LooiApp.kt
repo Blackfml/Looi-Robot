@@ -22,15 +22,17 @@ fun LooiApp(vm: LooiViewModel) {
     val phrase by vm.phrase.collectAsStateWithLifecycle()
     val agenda by vm.agenda.collectAsStateWithLifecycle()
     val messages by vm.messages.collectAsStateWithLifecycle()
-    val conversation by vm.conversation.collectAsStateWithLifecycle()
     val facts by vm.facts.collectAsStateWithLifecycle()
     val muted by vm.muted.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val usage by vm.usage.collectAsStateWithLifecycle()
     val thinking by vm.thinking.collectAsStateWithLifecycle()
     val aiError by vm.aiError.collectAsStateWithLifecycle()
+    val voiceNotice by vm.voiceNotice.collectAsStateWithLifecycle()
     val testing by vm.testing.collectAsStateWithLifecycle()
     val testResult by vm.testResult.collectAsStateWithLifecycle()
+    val testingVoice by vm.testingVoice.collectAsStateWithLifecycle()
+    val voiceTestResult by vm.voiceTestResult.collectAsStateWithLifecycle()
 
     var tab by rememberSaveable { mutableStateOf(LooiTab.ROBOT) }
     var chatOpen by rememberSaveable { mutableStateOf(false) }
@@ -74,7 +76,7 @@ fun LooiApp(vm: LooiViewModel) {
                     )
                     LooiTab.MEMORIES -> MemoriesScreen(
                         facts = facts,
-                        conversation = conversation,
+                        conversation = messages,
                         userName = settings.userName,
                         onAddFact = vm::addMemory,
                         onRemoveFact = vm::removeFact,
@@ -91,14 +93,26 @@ fun LooiApp(vm: LooiViewModel) {
                         testing = testing,
                         testResult = testResult,
                         aiError = aiError,
-                        conversationCount = conversation.size,
+                        voiceNotice = voiceNotice,
+                        testingVoice = testingVoice,
+                        voiceTestResult = voiceTestResult,
+                        conversationCount = messages.size,
                         onSaveApiKey = vm::saveApiKey,
                         onTestKey = vm::testKey,
                         onClearTestResult = vm::clearTestResult,
+                        onTestCharonVoice = vm::testCharonVoice,
+                        onRetryCharon = vm::retryCharonNow,
+                        onClearTtsCache = vm::clearTtsCache,
+                        onClearVoiceNotice = vm::clearVoiceNotice,
+                        onClearVoiceTestResult = vm::clearVoiceTestResult,
                         onUserNameChange = vm::setUserName,
+                        onCityChange = vm::setCity,
                         onAiEnabledChange = vm::setAiEnabled,
                         onProactivityChange = vm::setProactivity,
                         onCharonChange = vm::setCharonVoice,
+                        onNeverGoogleVoiceChange = vm::setNeverGoogleVoice,
+                        onKeepScreenOnChange = vm::setKeepScreenOn,
+                        onTextModelChange = vm::setTextModel,
                         onEconomyChange = vm::setEconomy,
                         onResetUsage = vm::resetUsage,
                         onClearAiError = vm::clearAiError,
@@ -118,8 +132,12 @@ fun LooiApp(vm: LooiViewModel) {
                 behavior = behavior,
                 phrase = phrase,
                 thinking = thinking,
+                voiceNotice = voiceNotice,
                 onSend = vm::sendMessage,
-                onDismiss = { chatOpen = false }
+                onDismiss = { chatOpen = false },
+                onRobotTap = vm::onRobotTap,
+                onRobotLongPress = vm::onRobotLongPress,
+                onRobotDoubleTap = vm::onRobotDoubleTap
             )
         }
     }

@@ -4,6 +4,8 @@ import com.looi.app.model.FactCategory
 import com.looi.app.model.FactDraft
 import com.looi.app.model.LooiBehavior
 import com.looi.app.model.LooiMood
+import com.looi.app.model.LooiSettings
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -23,18 +25,18 @@ data class AiResult(
 
 data class AiAudio(val pcm: ByteArray, val sampleRate: Int)
 
-class GeminiException(message: String) : IOException(message)
+class GeminiException(message: String, val code: Int = 0) : IOException(message)
 
 object GeminiClient {
 
     private const val BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-    private val textModels = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash")
-    private val ttsModels = listOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview")
+    private val textModels = listOf(LooiSettings.MODEL_FAST, LooiSettings.MODEL_DEEP)
+    private val ttsModels = listOf("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts")
     private const val VOICE = "Charon"
     private const val TTS_STYLE = "cheerful, friendly and playful"
     private const val MAX_TTS_CHARS = 420
 
-    private class HttpResult(val code: Int, val body: String)
+    private class HttpResult(val code: Int, val body: String, val retryAfterMs: Long? = null)
 
     private fun request(url: String, apiKey: String, method: String, body: String?, readTimeoutMs: Int): HttpResult {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -52,12 +54,20 @@ object GeminiClient {
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
             val code = conn.responseCode
+            val retryAfter = parseRetryAfter(conn.getHeaderField("Retry-After"))
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            return HttpResult(code, text)
+            return HttpResult(code, text, retryAfter)
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun parseRetryAfter(value: String?): Long? {
+        val raw = value?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val seconds = raw.toLongOrNull() ?: return null
+        return (seconds * 1000L).coerceIn(1000L, 30_000L)
     }
 
     private fun extractError(code: Int, body: String): String {
@@ -68,13 +78,15 @@ object GeminiClient {
         }
         val short = message.lineSequence().firstOrNull()?.take(160)?.trim().orEmpty()
         return when (code) {
-            400, 401, 403 -> "Chave inválida ou sem permissão (HTTP $code). Confira a chave no Google AI Studio."
+            400 -> "Requisição recusada pelo Gemini (HTTP 400)" + if (short.isNotEmpty()) ": $short" else "."
+            401, 403 -> "Chave inválida ou sem permissão (HTTP $code). Confira a chave no Google AI Studio."
+            404 -> "Modelo não disponível para esta chave (HTTP 404)."
             429 -> "Limite de uso do Gemini atingido (HTTP 429). Tente novamente em instantes."
             else -> "Erro do Gemini (HTTP $code)" + if (short.isNotEmpty()) ": $short" else ""
         }
     }
 
-    private fun postWithFallback(
+    private suspend fun postWithFallback(
         models: List<String>,
         apiKey: String,
         payload: (String) -> JSONObject,
@@ -85,51 +97,107 @@ object GeminiClient {
         for (model in models) {
             val url = "$BASE/$model:generateContent"
             val body = payload(model).toString()
-            var result = request(url, apiKey, "POST", body, readTimeoutMs)
-            if (result.code == 503 || result.code == 500) {
-                Thread.sleep(1200)
-                result = request(url, apiKey, "POST", body, readTimeoutMs)
-            }
-            if (result.code in 200..299) {
-                return try {
-                    JSONObject(result.body)
-                } catch (e: Exception) {
-                    throw GeminiException("Resposta inesperada do Gemini.")
+            var attempt = 0
+            while (attempt < 3) {
+                attempt++
+                val result = try {
+                    request(url, apiKey, "POST", body, readTimeoutMs)
+                } catch (e: IOException) {
+                    if (attempt < 3) {
+                        delay(1200L * attempt)
+                        continue
+                    }
+                    throw GeminiException("Falha de conexão com o Gemini: ${e.message ?: "sem internet"}", 0)
                 }
+                if (result.code in 200..299) {
+                    return try {
+                        JSONObject(result.body)
+                    } catch (_: Exception) {
+                        throw GeminiException("Resposta inesperada do Gemini.", result.code)
+                    }
+                }
+                when (result.code) {
+                    500, 503 -> {
+                        if (attempt < 3) {
+                            delay(1200L * attempt)
+                            continue
+                        }
+                        lastError = GeminiException(extractError(result.code, result.body), result.code)
+                    }
+                    429 -> {
+                        if (attempt < 3) {
+                            delay(result.retryAfterMs ?: if (attempt == 1) 3000L else 6000L)
+                            continue
+                        }
+                        lastError = GeminiException(extractError(result.code, result.body), 429)
+                    }
+                    404 -> lastError = GeminiException(extractError(result.code, result.body), 404)
+                    400 -> {
+                        val err = GeminiException(extractError(result.code, result.body), 400)
+                        if (continueOn400) {
+                            lastError = err
+                        } else {
+                            throw err
+                        }
+                    }
+                    else -> throw GeminiException(extractError(result.code, result.body), result.code)
+                }
+                break
             }
-            if (result.code == 404) {
-                lastError = GeminiException("Modelo $model não disponível para esta chave.")
-                continue
-            }
-            if (result.code == 400 && continueOn400) {
-                lastError = GeminiException(extractError(result.code, result.body))
-                continue
-            }
-            throw GeminiException(extractError(result.code, result.body))
         }
-        throw lastError ?: GeminiException("Nenhum modelo do Gemini disponível para esta chave.")
+        throw lastError ?: GeminiException("Nenhum modelo do Gemini disponível para esta chave.", 404)
+    }
+
+    private fun thinkingConfig(model: String): JSONObject? = when {
+        model.contains("2.5") -> JSONObject().put("thinkingBudget", 0)
+        model.contains("3.5-flash-lite") -> JSONObject().put("thinkingLevel", "MINIMAL")
+        model.contains("3.8-flash") -> JSONObject().put("thinkingLevel", "LOW")
+        else -> null
     }
 
     fun testKey(apiKey: String): String? {
-        return try {
-            val result = request("$BASE?pageSize=1", apiKey, "GET", null, 15_000)
-            when {
-                result.code in 200..299 -> null
-                result.code == 400 || result.code == 401 || result.code == 403 -> extractError(result.code, result.body)
-                else -> "Não foi possível validar agora (HTTP ${result.code}). A chave parece ter formato aceito."
+        val key = apiKey.trim()
+        if (key.isEmpty()) return "Cole sua chave da API Gemini primeiro."
+        var lastError: String? = null
+        for (model in textModels) {
+            val payload = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().apply {
+                    put("role", "user")
+                    put("parts", JSONArray().put(JSONObject().put("text", "Responda apenas: ok")))
+                }))
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0f)
+                    put("maxOutputTokens", 8)
+                    put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
+                })
+            }.toString()
+            try {
+                val result = request("$BASE/$model:generateContent", key, "POST", payload, 30_000)
+                when {
+                    result.code in 200..299 -> return null
+                    result.code == 404 -> {
+                        lastError = extractError(result.code, result.body)
+                        continue
+                    }
+                    result.code == 429 -> return "A chave é válida, mas o limite de uso foi atingido agora (HTTP 429)."
+                    else -> return extractError(result.code, result.body)
+                }
+            } catch (e: Exception) {
+                return "Falha de conexão: ${e.message ?: "sem internet"}"
             }
-        } catch (e: Exception) {
-            "Falha de conexão: ${e.message ?: "sem internet"}"
         }
+        return lastError ?: "Não foi possível validar a chave agora."
     }
 
-    fun chat(
+    suspend fun chat(
         apiKey: String,
         turns: List<AiTurn>,
         systemPrompt: String,
         maxOutputTokens: Int,
-        temperature: Float = 0.9f
+        temperature: Float = 0.9f,
+        preferredModel: String? = null
     ): AiResult {
+        val models = (listOfNotNull(preferredModel) + textModels).distinct()
         val payload: (String) -> JSONObject = { model ->
             JSONObject().apply {
                 put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
@@ -146,13 +214,11 @@ object GeminiClient {
                     put("maxOutputTokens", maxOutputTokens)
                     put("responseMimeType", "application/json")
                     put("responseSchema", responseSchema())
-                    if (model.contains("2.5")) {
-                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
-                    }
+                    thinkingConfig(model)?.let { put("thinkingConfig", it) }
                 })
             }
         }
-        val response = postWithFallback(textModels, apiKey, payload, 45_000)
+        val response = postWithFallback(models, apiKey, payload, 45_000)
         val candidate = response.optJSONArray("candidates")?.optJSONObject(0)
         val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
         val raw = buildString {
@@ -171,7 +237,7 @@ object GeminiClient {
 
         val json = try {
             JSONObject(stripFences(raw))
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             val loose = extractReplyLoose(raw)
             if (loose.isNotEmpty()) {
                 return AiResult(loose, null, null, emptyList(), tokensIn, tokensOut)
@@ -198,41 +264,25 @@ object GeminiClient {
         return AiResult(reply, mood, behavior, facts.distinctBy { Brain.normalizeText(it.text) }.take(4), tokensIn, tokensOut)
     }
 
-    fun speak(apiKey: String, text: String): AiAudio {
+    suspend fun speak(apiKey: String, text: String, style: String = TTS_STYLE): AiAudio {
         val clean = text.trim().replace(Regex("\\s+"), " ").take(MAX_TTS_CHARS)
         if (clean.isEmpty()) throw GeminiException("Texto vazio para a voz.")
-        val payload: (String) -> JSONObject = { model ->
-            val modern = model.startsWith("gemini-3.8")
-            val spoken = if (modern) {
-                clean
-            } else {
-                "Leia com entonação natural, alegre e expressiva, em português do Brasil, como um robô de mesa fofo e brincalhão: $clean"
-            }
+        val safeStyle = style.trim().ifBlank { TTS_STYLE }
+        val payload: (String) -> JSONObject = { _ ->
             JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("role", "user")
                     put("parts", JSONArray().put(JSONObject().apply {
-                        put("text", spoken)
-                        if (modern) {
-                            put("speech_metadata", JSONObject().put("style", TTS_STYLE))
-                        }
+                        put("text", clean)
+                        put("speech_metadata", JSONObject().put("style", safeStyle))
                     }))
                 }))
                 put("generationConfig", JSONObject().apply {
                     put("responseModalities", JSONArray().put("AUDIO"))
                     put("speechConfig", JSONObject().apply {
-                        put("voiceConfig", if (modern) {
-                            JSONObject().put("voice", VOICE)
-                        } else {
-                            JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", VOICE))
-                        })
+                        put("languageCode", "pt-BR")
+                        put("voiceConfig", JSONObject().put("voice", VOICE))
                     })
-                    if (modern) {
-                        put("responseFormat", JSONObject().put("audio", JSONObject().apply {
-                            put("mimeType", "AUDIO_L16")
-                            put("sampleRate", 24_000)
-                        }))
-                    }
                 })
             }
         }

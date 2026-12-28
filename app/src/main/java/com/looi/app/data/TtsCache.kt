@@ -8,11 +8,13 @@ class TtsCache(context: Context) {
 
     private val dir = File(context.applicationContext.cacheDir, "tts_charon")
 
-    fun key(text: String): String =
-        sha256(text.trim().replace(Regex("\\s+"), " ").take(420) + "|charon|v2")
+    fun key(text: String, style: String, voice: String = "Charon", sampleRate: Int = 24_000): String {
+        val clean = text.trim().replace(Regex("\\s+"), " ").take(420)
+        return sha256("$clean|$voice|$style|$sampleRate|v3")
+    }
 
-    fun get(text: String): ByteArray? {
-        val f = fileFor(text)
+    fun get(text: String, style: String, voice: String = "Charon", sampleRate: Int = 24_000): ByteArray? {
+        val f = fileFor(text, style, voice, sampleRate)
         return try {
             if (f.exists() && f.length() > 0) f.readBytes() else null
         } catch (_: Exception) {
@@ -20,16 +22,24 @@ class TtsCache(context: Context) {
         }
     }
 
-    fun put(text: String, pcm: ByteArray) {
+    fun put(text: String, pcm: ByteArray, style: String, voice: String = "Charon", sampleRate: Int = 24_000) {
         try {
             dir.mkdirs()
-            fileFor(text).writeBytes(pcm)
+            fileFor(text, style, voice, sampleRate).writeBytes(pcm)
             prune()
         } catch (_: Exception) {
         }
     }
 
-    private fun fileFor(text: String) = File(dir, key(text) + ".pcm")
+    fun clear() {
+        try {
+            dir.listFiles()?.forEach { it.delete() }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun fileFor(text: String, style: String, voice: String, sampleRate: Int) =
+        File(dir, key(text, style, voice, sampleRate) + ".pcm")
 
     private fun prune() {
         val files = dir.listFiles()?.filter { it.isFile } ?: return

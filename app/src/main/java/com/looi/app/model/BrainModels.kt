@@ -40,9 +40,15 @@ data class FactDraft(
     val source: String = "auto"
 )
 
+data class AgendaItem(
+    val id: Long,
+    val text: String
+)
+
 enum class EconomyMode(
     val label: String,
     val dailyCallLimit: Int,
+    val ttsDailyLimit: Int,
     val maxOutputTokens: Int,
     val thoughtMaxTokens: Int,
     val historyTurns: Int,
@@ -55,6 +61,7 @@ enum class EconomyMode(
     ECONOMICA(
         label = "Econômica",
         dailyCallLimit = 80,
+        ttsDailyLimit = 30,
         maxOutputTokens = 220,
         thoughtMaxTokens = 140,
         historyTurns = 4,
@@ -62,11 +69,12 @@ enum class EconomyMode(
         factChars = 850,
         thoughtIntervalMs = 25 * 60_000L,
         thoughtDailyCap = 6,
-        description = "80 chamadas/dia • respostas curtas • menos contexto no cérebro"
+        description = "Texto 80/dia • voz 30/dia • respostas curtas e menos contexto"
     ),
     EQUILIBRADA(
         label = "Equilibrada",
         dailyCallLimit = 160,
+        ttsDailyLimit = 60,
         maxOutputTokens = 320,
         thoughtMaxTokens = 190,
         historyTurns = 6,
@@ -74,11 +82,12 @@ enum class EconomyMode(
         factChars = 1350,
         thoughtIntervalMs = 12 * 60_000L,
         thoughtDailyCap = 15,
-        description = "160 chamadas/dia • equilíbrio entre qualidade e economia"
+        description = "Texto 160/dia • voz 60/dia • equilíbrio entre qualidade e economia"
     ),
     TURBO(
         label = "Turbo",
         dailyCallLimit = 320,
+        ttsDailyLimit = 100,
         maxOutputTokens = 460,
         thoughtMaxTokens = 240,
         historyTurns = 10,
@@ -86,7 +95,7 @@ enum class EconomyMode(
         factChars = 2100,
         thoughtIntervalMs = 6 * 60_000L,
         thoughtDailyCap = 30,
-        description = "320 chamadas/dia • conversas mais ricas e mais iniciativa"
+        description = "Texto 320/dia • voz 100/dia • conversas mais ricas e iniciativa"
     );
 
     companion object {
@@ -99,9 +108,12 @@ data class UsageInfo(
     val date: String = "",
     val calls: Int = 0,
     val tokensIn: Int = 0,
-    val tokensOut: Int = 0
+    val tokensOut: Int = 0,
+    val ttsCalls: Int = 0,
+    val ttsTokensIn: Int = 0,
+    val ttsTokensOut: Int = 0
 ) {
-    val tokensTotal: Int get() = tokensIn + tokensOut
+    val tokensTotal: Int get() = tokensIn + tokensOut + ttsTokensIn + ttsTokensOut
 }
 
 data class LooiSettings(
@@ -110,8 +122,18 @@ data class LooiSettings(
     val charonVoice: Boolean = true,
     val aiEnabled: Boolean = true,
     val proactivity: Boolean = true,
-    val economy: EconomyMode = EconomyMode.EQUILIBRADA
+    val economy: EconomyMode = EconomyMode.EQUILIBRADA,
+    val textModel: String = MODEL_FAST,
+    val neverGoogleVoice: Boolean = true,
+    val keepScreenOn: Boolean = true,
+    val city: String = ""
 ) {
     val hasKey: Boolean get() = apiKey.isNotBlank()
     val aiReady: Boolean get() = aiEnabled && hasKey
+    val deepModel: Boolean get() = textModel == MODEL_DEEP
+
+    companion object {
+        const val MODEL_FAST = "gemini-3.5-flash-lite"
+        const val MODEL_DEEP = "gemini-3.8-flash"
+    }
 }

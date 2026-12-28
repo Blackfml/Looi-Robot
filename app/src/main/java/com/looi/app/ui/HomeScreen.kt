@@ -359,6 +359,7 @@ private fun MoodCard(
                 eye = mood.eye,
                 eyeBase = mood.eyeBase,
                 accent = mood.accent,
+                effect = mood.effect,
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(shape)

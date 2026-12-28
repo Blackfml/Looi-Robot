@@ -1,5 +1,6 @@
 package com.looi.app.engine
 
+import com.looi.app.model.AgendaItem
 import com.looi.app.model.EconomyMode
 import com.looi.app.model.FactCategory
 import com.looi.app.model.FactDraft
@@ -14,9 +15,11 @@ object Brain {
 
     data class Extraction(
         val userName: String? = null,
+        val explicitName: Boolean = false,
         val drafts: List<FactDraft> = emptyList(),
         val storeMemory: Boolean = false,
         val storeAgenda: Boolean = false,
+        val agendaText: String? = null,
         val recallMemories: Boolean = false,
         val recallAgenda: Boolean = false
     )
@@ -109,7 +112,7 @@ object Brain {
         "enfermeira", "engenheiro", "engenheira", "advogado", "advogada", "programador",
         "programadora", "desenvolvedor", "desenvolvedora", "designer", "jornalista",
         "motorista", "contador", "contadora", "vendedor", "vendedora", "artista",
-        "musico", "musica", "cozinheiro", "cozinheira", "dentista", "veterinario",
+        "musico", "musicista", "cozinheiro", "cozinheira", "dentista", "veterinario",
         "veterinaria", "arquiteto", "arquiteta", "psicologo", "psicologa",
         "farmaceutico", "farmaceutica", "bombeiro", "policial", "piloto", "ator", "atriz"
     )
@@ -144,9 +147,7 @@ object Brain {
 
     private fun matchesAnyToken(normText: String, words: Set<String>): Boolean {
         val tokens = normText.split(" ").filter { it.isNotEmpty() }
-        return tokens.any { tok ->
-            words.any { w -> if (w.length <= 3) tok == w else tok.startsWith(w) || tok == w }
-        }
+        return tokens.any { tok -> tok in words }
     }
 
     private fun likeCategory(text: String, full: String): String {
@@ -191,6 +192,20 @@ object Brain {
         else -> normalizedKind
     }
 
+    private val memoryCommandRegex = Regex(
+        """\b(?:lembre-se|lembre|lembra que|memorize|guarda isso|anota isso|nao esqueca)\b"""
+    )
+
+    private val agendaCommandRegex = Regex(
+        """\b(?:anota|anotar|adiciona|adicionar|coloca|colocar|marca|marcar|cria|criar)\b[^.!?]*\b(?:na agenda|um compromisso|compromisso)\b""" +
+            """|\b(?:agende|agendar)\b|\bagenda\s*:|\bcompromisso\s*:|\bnovo compromisso\b""" +
+            """|\b(?:me lembra|me lembre)\s+de\b|\blembrete\b"""
+    )
+
+    private val agendaExtractRegex = Regex(
+        """\b(?:anota na agenda|anotar na agenda|adiciona na agenda|adicionar na agenda|coloca na agenda|colocar na agenda|marca na agenda|marcar na agenda|agenda|compromisso|novo compromisso|me lembra de|me lembre de|lembrete|agende|agendar)\s*:?\s+(.+)$"""
+    )
+
     fun extract(input: String): Extraction {
         val tk = tokenize(input)
         val j = tk.joined
@@ -207,20 +222,41 @@ object Brain {
             "minha agenda", "meus compromissos", "o que tenho hoje", "agenda de hoje",
             "ver agenda", "mostrar agenda", "o que tem na agenda", "tenho na agenda"
         )
-        val storeMemory = containsAny(
-            j, "lembre", "lembra que", "memorize", "guarda isso", "anota isso", "nao esqueca"
-        ) && !recallMemories
-        val storeAgenda = containsAny(
-            j, "agenda", "compromisso", "marcar", "reuniao", "consulta", "agendar", "anota na agenda"
-        ) && !recallAgenda && !storeMemory
+        val storeMemory = memoryCommandRegex.containsMatchIn(j) && !recallMemories
+        val storeAgenda = !recallAgenda && !storeMemory && agendaCommandRegex.containsMatchIn(j)
 
         var userName: String? = null
-        Regex("""\b(?:meu nome (?:e|eh)|me chamo|pode me chamar de|me chama de|meu primeiro nome (?:e|eh))\s+(.+)$""")
+        var explicitName = false
+        Regex("""\b(?:meu nome (?:e|eh)|me chamo|meu primeiro nome (?:e|eh))\s+(.+)$""")
             .find(j)?.let { m ->
                 val raw = cleanCapture(tk.originalRange(m.groups[1]!!.range.first, m.groups[1]!!.range.last + 1), 4, cutName)
                 val nice = nicifyName(raw)
-                if (nice.isNotBlank() && normalizeWord(nice).length >= 2) userName = nice
+                if (nice.isNotBlank() && normalizeWord(nice).length >= 2) {
+                    userName = nice
+                    explicitName = true
+                }
             }
+        if (userName == null) {
+            Regex("""\b(?:pode me chamar de|me chama de)\s+(.+)$""")
+                .find(j)?.let { m ->
+                    val raw = cleanCapture(tk.originalRange(m.groups[1]!!.range.first, m.groups[1]!!.range.last + 1), 4, cutName)
+                    val nice = nicifyName(raw)
+                    if (nice.isNotBlank() && normalizeWord(nice).length >= 2) userName = nice
+                }
+        }
+
+        var agendaText: String? = null
+        if (storeAgenda) {
+            val m = agendaExtractRegex.find(j)
+            val extracted = if (m != null) {
+                val g = m.groups[1]!!
+                cleanCapture(tk.originalRange(g.range.first, g.range.last + 1), 26, emptySet())
+            } else {
+                ""
+            }
+            val clean = extracted.ifBlank { input.trim() }.trim(' ', '.', ',', ':', '-')
+            if (clean.isNotEmpty()) agendaText = clean.take(160)
+        }
 
         val drafts = mutableListOf<FactDraft>()
         if (storeMemory) {
@@ -239,9 +275,11 @@ object Brain {
 
         return Extraction(
             userName = userName,
+            explicitName = explicitName,
             drafts = drafts.distinctBy { normalizeText(it.text) }.take(4),
             storeMemory = storeMemory,
             storeAgenda = storeAgenda,
+            agendaText = agendaText,
             recallMemories = recallMemories,
             recallAgenda = recallAgenda
         )
@@ -259,8 +297,8 @@ object Brain {
         // Favoritos
         Regex("""\b(?:minha|meu)\s+(musica|banda|cantor|cantora|estilo musical|filme|serie|jogo|comida|time|livro|artista|album|playlist)\s+(?:favorit[ao]|preferid[ao])\s+(?:e|eh|sao)\s+(.+)$""")
             .find(j)?.let { m ->
-                val kind = m.groups[2]!!.value
-                val text = tk.cleanRange(m.groups[3]!!.range, 10)
+                val kind = m.groups[1]!!.value
+                val text = tk.cleanRange(m.groups[2]!!.range, 10)
                 if (text.isNotBlank()) {
                     val label = when (kind) {
                         "musica" -> "Música favorita"
@@ -289,7 +327,7 @@ object Brain {
             }
 
         // O que está ouvindo
-        val listening = Regex("""\b(?:estou|to|tô|ando)\s+(?:ouvindo|escutando)\s+(.+)$""").find(j)
+        val listening = Regex("""\b(?:estou|to|ando)\s+(?:ouvindo|escutando)\s+(.+)$""").find(j)
         if (listening != null) {
             val text = tk.cleanRange(listening.groups[1]!!.range, 8)
             if (text.isNotBlank() && !skipLikeTarget(text)) add("Gosta de ouvir $text", FactCategory.MUSICA)
@@ -400,6 +438,32 @@ object Brain {
         return out.distinctBy { normalizeText(it.text) }
     }
 
+    private data class LikeInfo(val positive: Boolean, val subject: String)
+
+    private fun likeInfo(norm: String): LikeInfo? {
+        val negativePrefixes = listOf(
+            "nao gosta muito de ", "nao gosta de ouvir ", "nao gosta de tocar ",
+            "nao gosta de ", "nao gosta muito ", "nao gosta ", "nao curte ", "nao suporta ",
+            "odeia ouvir ", "odeia tocar ", "odeia ", "detesta ", "detesto "
+        )
+        val positivePrefixes = listOf(
+            "gosta muito de ", "gosta de ouvir ", "gosta de tocar ", "gosta de ",
+            "adora ouvir ", "adora tocar ", "adora ", "amo ouvir ", "amo tocar ", "amo ",
+            "curte ", "gosta "
+        )
+        for (prefix in negativePrefixes) {
+            if (norm.startsWith(prefix) && norm.length > prefix.length) {
+                return LikeInfo(false, norm.removePrefix(prefix).trim())
+            }
+        }
+        for (prefix in positivePrefixes) {
+            if (norm.startsWith(prefix) && norm.length > prefix.length) {
+                return LikeInfo(true, norm.removePrefix(prefix).trim())
+            }
+        }
+        return null
+    }
+
     fun mergeFacts(
         existing: List<MemoryFact>,
         drafts: List<FactDraft>,
@@ -413,23 +477,59 @@ object Brain {
             val norm = normalizeText(text)
             if (norm.isBlank()) continue
             if (result.any { normalizeText(it.text) == norm }) continue
-            if (result.any { normalizeText(it.text).contains(norm) }) continue
-            val superIdx = result.indexOfFirst {
-                it.source != "manual" && norm.contains(normalizeText(it.text))
+            val incomingLike = likeInfo(norm)
+
+            if (incomingLike != null) {
+                val conflicting = result.filter { fact ->
+                    val info = likeInfo(normalizeText(fact.text))
+                    info != null && info.subject == incomingLike.subject && info.positive != incomingLike.positive
+                }
+                if (conflicting.isNotEmpty()) {
+                    if (conflicting.any { it.source == "manual" }) continue
+                    result.removeAll(conflicting.toSet())
+                }
+            }
+
+            if (result.any { fact ->
+                    val fn = normalizeText(fact.text)
+                    fn.contains(norm) && (incomingLike == null || likeInfo(fn)?.positive == incomingLike.positive)
+                }
+            ) continue
+
+            val superIdx = result.indexOfFirst { fact ->
+                if (fact.source == "manual") return@indexOfFirst false
+                val fn = normalizeText(fact.text)
+                if (!norm.contains(fn)) return@indexOfFirst false
+                val factLike = likeInfo(fn)
+                incomingLike == null || factLike == null || factLike.positive == incomingLike.positive
             }
             if (superIdx >= 0) result.removeAt(superIdx)
             val category = d.category.let { if (it in FactCategory.all) it else FactCategory.OUTRO }
             result.add(MemoryFact(nextId(), text, category, now, d.source))
         }
-        return if (result.size > MAX_FACTS) {
-            result.sortedByDescending { it.createdAt }.take(MAX_FACTS).sortedBy { it.createdAt }
-        } else result
+        if (result.size > MAX_FACTS) {
+            val manual = result.filter { it.source == "manual" }.sortedBy { it.createdAt }.take(MAX_FACTS)
+            val room = (MAX_FACTS - manual.size).coerceAtLeast(0)
+            val others = result.filter { it.source != "manual" }
+                .sortedByDescending { it.createdAt }
+                .take(room)
+            return (manual + others).sortedBy { it.createdAt }
+        }
+        return result
+    }
+
+    fun isWeatherQuestion(input: String): Boolean {
+        val norm = normalizeText(input)
+        if (norm.isBlank()) return false
+        return Regex(
+            """\b(?:clima|temperatura|previsao do tempo|como (?:esta|ta) o tempo|que tempo (?:faz|esta)|vai chover|esta chovendo|ta chovendo|vai fazer sol|como esta la fora)\b"""
+        ).containsMatchIn(norm)
     }
 
     fun buildSystemPrompt(
         settings: LooiSettings,
         facts: List<MemoryFact>,
-        agenda: List<String>,
+        agenda: List<AgendaItem>,
         mode: EconomyMode
     ): String {
         val sb = StringBuilder()
@@ -466,7 +566,7 @@ object Brain {
         if (agenda.isNotEmpty()) {
             sb.append("\nAgenda do usuário (compromissos anotados por ele):\n")
             agenda.take(8).forEach { item ->
-                sb.append("- ").append(item.take(80)).append('\n')
+                sb.append("- ").append(item.text.take(80)).append('\n')
             }
         }
         sb.append("\nComo responder: devolva SOMENTE um JSON válido no formato do schema. ")

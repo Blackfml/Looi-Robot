@@ -13,8 +13,8 @@ android {
         applicationId = "com.looi.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.2"
+        versionCode = 5
+        versionName = "2.3"
     }
 
     buildTypes {
@@ -45,11 +45,6 @@ android {
         resources {
             excludes += setOf("META-INF/*.kotlin_module", "META-INF/{AL2.0,LGPL2.1}")
         }
-    }
-
-    lint {
-        checkReleaseBuilds = false
-        abortOnError = false
     }
 }
 

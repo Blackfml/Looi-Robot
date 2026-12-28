@@ -16,7 +16,19 @@ data class ChatReply(
 
 object Personality {
 
-    const val WEATHER_PHRASE = "25 graus Celsius, céu limpo e ensolarado. Perfeito para um passeio!"
+    fun ttsStyle(mood: LooiMood): String = when (mood) {
+        LooiMood.TRISTE -> "sad, soft and slow"
+        LooiMood.SONOLENTO, LooiMood.DORMINDO -> "sleepy, quiet whisper"
+        LooiMood.IRRITADO -> "annoyed and slightly sarcastic"
+        LooiMood.EMPOLGADO -> "excited and energetic"
+        LooiMood.FELIZ -> "cheerful, friendly and playful"
+        LooiMood.BRINCALHAO -> "playful and mischievous"
+        LooiMood.ASSUSTADO -> "surprised and nervous"
+        LooiMood.ENVERGONHADO -> "shy and sweet"
+        LooiMood.SOLITARIO -> "lonely, gentle and hopeful"
+        LooiMood.CURIOSO -> "curious and friendly"
+        LooiMood.SURPRESO -> "surprised and lively"
+    }
 
     private val jokes = listOf(
         "Por que o robô atravessou a rua? Para atualizar o sistema do outro lado!",
@@ -84,7 +96,7 @@ object Personality {
         }
 
         // Store an agenda item
-        if (text.containsAny("agenda", "compromisso", "marcar", "reuniao", "consulta", "agendar", "anota na agenda")) {
+        if (text.containsAny("anota na agenda", "agendar", "agende", "marcar na agenda", "novo compromisso")) {
             val item = stripPrefix(original, "^(agende|agendar|marcar|marca|anota na agenda|anotar na agenda|agenda:?|compromisso:?)\\s*")
             return ChatReply(
                 text = "Compromisso adicionado à agenda: $item",
@@ -95,8 +107,11 @@ object Personality {
         }
 
         // Weather
-        if (text.containsAny("clima", "tempo", "temperatura", "chuva", "vai chover", "ensolarado")) {
-            return ChatReply(WEATHER_PHRASE, mood = LooiMood.CURIOSO)
+        if (text.containsAny("clima", "temperatura", "previsao do tempo", "vai chover", "chovendo", "ensolarado")) {
+            return ChatReply(
+                "Para eu consultar o clima de verdade, confira sua cidade em Configurações.",
+                mood = LooiMood.CURIOSO
+            )
         }
 
         // Emotional conversations
@@ -132,7 +147,7 @@ object Personality {
                 mood = LooiMood.DORMINDO
             )
         }
-        if (text.containsAny("tchau", "ate mais", "ate logo", "vou indo", "fui")) {
+        if (text.containsAny("tchau", "ate mais", "ate logo", "vou indo", "fui embora", "ja vou", "preciso ir")) {
             return ChatReply(
                 "Já vai? Vou ficar aqui com saudade... Volta logo, tá?",
                 mood = LooiMood.SOLITARIO
@@ -234,7 +249,9 @@ object Personality {
             .lowercase(Locale.ROOT)
             .trim()
 
-    private fun String.containsAny(vararg keys: String): Boolean = keys.any { contains(it) }
+    private fun String.containsAny(vararg keys: String): Boolean = keys.any { key ->
+        Regex("(?<![a-z0-9])" + Regex.escape(key) + "(?![a-z0-9])").containsMatchIn(this)
+    }
 
     private fun stripPrefix(input: String, pattern: String): String {
         val stripped = input.replace(Regex(pattern, RegexOption.IGNORE_CASE), "").trim()

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,7 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -31,10 +31,13 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.looi.app.model.AgendaItem
 import com.looi.app.model.FactCategory
 import com.looi.app.model.MemoryFact
 import com.looi.app.viewmodel.ChatMessage
@@ -81,11 +85,12 @@ fun MemoriesScreen(
     modifier: Modifier = Modifier
 ) {
     var subTab by rememberSaveable { mutableStateOf(0) }
-    val validMessages = conversation.filter { it.text.isNotBlank() }
+    val validMessages = remember(conversation) { conversation.filter { it.text.isNotBlank() } }
     val accent = LooiColors.Cyan
     Column(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .padding(horizontal = 20.dp)
     ) {
         Spacer(Modifier.height(10.dp))
@@ -225,22 +230,18 @@ private fun FactsTab(
             input = ""
         }
     }
+    val sortedFacts = remember(facts) { facts.sortedByDescending { it.createdAt } }
     Column(modifier = modifier) {
         val accent = LooiColors.Cyan
-        val fieldShape = RoundedCornerShape(18.dp)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(fieldShape)
-                    .background(LooiColors.Surface1)
-                    .border(1.dp, LooiColors.Stroke, fieldShape)
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                if (input.isEmpty()) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier.weight(1f),
+                placeholder = {
                     Text(
                         text = "Ensinar algo (opcional)...",
                         color = LooiColors.TextMuted,
@@ -248,18 +249,24 @@ private fun FactsTab(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                BasicTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    textStyle = TextStyle(color = LooiColors.TextPrimary, fontSize = 14.sp),
-                    cursorBrush = SolidColor(accent),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submit() })
-                )
-            }
+                },
+                textStyle = TextStyle(color = LooiColors.TextPrimary, fontSize = 14.sp),
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = LooiColors.TextPrimary,
+                    unfocusedTextColor = LooiColors.TextPrimary,
+                    cursorColor = accent,
+                    focusedContainerColor = LooiColors.Surface1,
+                    unfocusedContainerColor = LooiColors.Surface1,
+                    focusedBorderColor = accent.copy(alpha = 0.75f),
+                    unfocusedBorderColor = LooiColors.Stroke,
+                    focusedPlaceholderColor = LooiColors.TextMuted,
+                    unfocusedPlaceholderColor = LooiColors.TextMuted
+                ),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() })
+            )
             Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
@@ -272,7 +279,7 @@ private fun FactsTab(
                             SolidColor(LooiColors.Surface2)
                         }
                     )
-                    .clickable { submit() },
+                    .clickable(enabled = input.isNotBlank()) { submit() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -310,7 +317,7 @@ private fun FactsTab(
                 verticalArrangement = Arrangement.spacedBy(9.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
-                items(facts.sortedByDescending { it.createdAt }, key = { it.id }) { fact ->
+                items(sortedFacts, key = { it.id }) { fact ->
                     FactCard(fact = fact, onRemove = { onRemoveFact(fact.id) })
                 }
             }
@@ -397,6 +404,7 @@ private fun ConversationTab(
     onClearConversation: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val recent = remember(messages) { messages.takeLast(80).reversed() }
     Column(modifier = modifier) {
         Row(
             modifier = Modifier
@@ -443,7 +451,7 @@ private fun ConversationTab(
                 verticalArrangement = Arrangement.spacedBy(9.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
-                items(messages.takeLast(80).reversed(), key = { it.id }) { message ->
+                items(recent, key = { it.id }) { message ->
                     ConversationCard(message = message)
                 }
             }
@@ -495,28 +503,31 @@ private fun ConversationCard(message: ChatMessage) {
 
 @Composable
 private fun rememberStamp(ts: Long): String {
-    val format = SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR"))
-    return format.format(Date(ts))
+    val format = remember { SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")) }
+    return remember(ts) { format.format(Date(ts)) }
 }
 
 @Composable
 fun AgendaScreen(
-    items: List<String>,
+    items: List<AgendaItem>,
     onAdd: (String) -> Unit,
-    onRemove: (Int) -> Unit,
+    onRemove: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val texts = remember(items) { items.map { it.text } }
+    val ids = remember(items) { items.map { it.id } }
     ListScreenScaffold(
         title = "Agenda",
         subtitle = "Compromissos anotados pelo LOOI",
         icon = Icons.Rounded.Event,
         accent = LooiColors.Amber,
         placeholder = "Ex.: Dentista amanhã às 15h",
-        items = items,
+        items = texts,
+        itemKeys = ids,
         emptyTitle = "Agenda vazia",
         emptyText = "Anote um compromisso e o LOOI vai te lembrar na hora certa.",
         onAdd = onAdd,
-        onRemove = onRemove,
+        onRemove = { index -> ids.getOrNull(index)?.let(onRemove) },
         modifier = modifier
     )
 }
@@ -533,7 +544,8 @@ private fun ListScreenScaffold(
     emptyText: String,
     onAdd: (String) -> Unit,
     onRemove: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    itemKeys: List<Long> = emptyList()
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     fun submit() {
@@ -546,6 +558,7 @@ private fun ListScreenScaffold(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .padding(horizontal = 20.dp)
     ) {
         Spacer(Modifier.height(10.dp))
@@ -594,20 +607,15 @@ private fun ListScreenScaffold(
             }
         }
         Spacer(Modifier.height(16.dp))
-        val fieldShape = RoundedCornerShape(18.dp)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(fieldShape)
-                    .background(LooiColors.Surface1)
-                    .border(1.dp, LooiColors.Stroke, fieldShape)
-                    .padding(horizontal = 14.dp, vertical = 13.dp)
-            ) {
-                if (input.isEmpty()) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier.weight(1f),
+                placeholder = {
                     Text(
                         text = placeholder,
                         color = LooiColors.TextMuted,
@@ -615,18 +623,24 @@ private fun ListScreenScaffold(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                BasicTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    textStyle = TextStyle(color = LooiColors.TextPrimary, fontSize = 14.sp),
-                    cursorBrush = SolidColor(accent),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submit() })
-                )
-            }
+                },
+                textStyle = TextStyle(color = LooiColors.TextPrimary, fontSize = 14.sp),
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = LooiColors.TextPrimary,
+                    unfocusedTextColor = LooiColors.TextPrimary,
+                    cursorColor = accent,
+                    focusedContainerColor = LooiColors.Surface1,
+                    unfocusedContainerColor = LooiColors.Surface1,
+                    focusedBorderColor = accent.copy(alpha = 0.75f),
+                    unfocusedBorderColor = LooiColors.Stroke,
+                    focusedPlaceholderColor = LooiColors.TextMuted,
+                    unfocusedPlaceholderColor = LooiColors.TextMuted
+                ),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() })
+            )
             Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
@@ -639,7 +653,7 @@ private fun ListScreenScaffold(
                             SolidColor(LooiColors.Surface2)
                         }
                     )
-                    .clickable { submit() },
+                    .clickable(enabled = input.isNotBlank()) { submit() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -669,7 +683,10 @@ private fun ListScreenScaffold(
                 verticalArrangement = Arrangement.spacedBy(9.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
-                itemsIndexed(items) { index, item ->
+                itemsIndexed(
+                    items = items,
+                    key = { index, _ -> itemKeys.getOrNull(index) ?: index }
+                ) { index, item ->
                     ListItemCard(
                         index = index,
                         text = item,

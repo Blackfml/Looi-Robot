@@ -211,7 +211,7 @@ private fun DrawScope.drawBase(accent: Color, phase: Float) {
         drawCircle(color = Color(0xFF4A5462), alpha = 0.85f, radius = 2.1f, center = Offset(246f + i * 8f, 297f))
     }
     // brand logo
-    drawPaintText("LOOI", 180f, 291f, 21f, Color(0xFFFF6B4A), bold = true, letterSpacing = 0.16f)
+    drawPaintText("LOOI", 180f, 284f, 21f, Color(0xFFFF6B4A), bold = true, letterSpacing = 0.16f)
     // LED strip
     drawRoundRect(color = accent.copy(alpha = 0.20f * pulse), topLeft = Offset(112f, 294f), size = Size(136f, 16f), cornerRadius = CornerRadius(8f))
     drawRoundRect(color = accent.copy(alpha = 0.38f * pulse), topLeft = Offset(120f, 297f), size = Size(120f, 10f), cornerRadius = CornerRadius(5f))
