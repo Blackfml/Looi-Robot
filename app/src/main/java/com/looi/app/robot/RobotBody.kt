@@ -29,7 +29,12 @@ internal fun DrawScope.drawRobotScene(
     blink: Float,
     tiltDeg: Float,
     lower: Float,
-    motion: MotionSpec
+    motion: MotionSpec,
+    mouthOpen: Float = -1f,
+    lookOverride: Offset? = null,
+    winkLeft: Boolean = false,
+    winkRight: Boolean = false,
+    dizzy: Boolean = false
 ) {
     val twoPi = (2.0 * PI).toFloat()
     val bob = sin(phase * twoPi) * motion.bobUnits
@@ -57,7 +62,7 @@ internal fun DrawScope.drawRobotScene(
         withTransform({
             rotate(degrees = tiltDeg, pivot = Offset(180f, 228f))
         }) {
-            drawHead(accent, eye, eyeBase, spec, phase, blink, effect)
+            drawHead(accent, eye, eyeBase, spec, phase, blink, effect, mouthOpen, lookOverride, winkLeft, winkRight, dizzy)
         }
     }
 
@@ -234,7 +239,12 @@ private fun DrawScope.drawHead(
     spec: FaceSpec,
     phase: Float,
     blink: Float,
-    effect: EffectStyle
+    effect: EffectStyle,
+    mouthOpen: Float = -1f,
+    lookOverride: Offset? = null,
+    winkLeft: Boolean = false,
+    winkRight: Boolean = false,
+    dizzy: Boolean = false
 ) {
     // soft halo around head
     drawRoundRect(
@@ -333,7 +343,12 @@ private fun DrawScope.drawHead(
             accent = accent,
             phase = phase,
             blink = blink,
-            effect = effect
+            effect = effect,
+            mouthOpen = mouthOpen,
+            lookOverride = lookOverride,
+            winkLeft = winkLeft,
+            winkRight = winkRight,
+            dizzy = dizzy
         )
     }
     // screen inner edge glow + outer black rim

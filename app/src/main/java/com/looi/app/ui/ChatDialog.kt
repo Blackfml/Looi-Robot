@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -106,6 +108,10 @@ fun ChatDialog(
     phrase: String,
     thinking: Boolean,
     voiceNotice: String? = null,
+    speaking: Boolean = false,
+    autoListenKey: Long = 0L,
+    continuousConversation: Boolean = false,
+    onListeningChange: (Boolean) -> Unit = {},
     onSend: (String) -> Unit,
     onDismiss: () -> Unit,
     onRobotTap: () -> Unit = {},
@@ -118,6 +124,7 @@ fun ChatDialog(
     var partial by remember { mutableStateOf("") }
     var voiceHint by remember { mutableStateOf<String?>(null) }
     var listenGeneration by remember { mutableIntStateOf(0) }
+    var pendingVoiceReply by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val currentOnSend by rememberUpdatedState(onSend)
     val density = LocalDensity.current
@@ -144,7 +151,7 @@ fun ChatDialog(
         }
     }
 
-    fun sendText(raw: String) {
+    fun sendText(raw: String, fromVoice: Boolean = false) {
         val text = raw.trim()
         if (text.isEmpty()) return
         if (listening) {
@@ -158,6 +165,7 @@ fun ChatDialog(
         input = ""
         partial = ""
         voiceHint = null
+        if (fromVoice) pendingVoiceReply = true
         currentOnSend(text)
     }
 
@@ -172,19 +180,26 @@ fun ChatDialog(
             return
         }
         listenGeneration++
+        val gen = listenGeneration
         voiceHint = null
         partial = ""
-        try {
-            r.cancel()
-        } catch (_: Exception) {
-        }
-        try {
-            r.startListening(listenIntent)
-            listening = true
-        } catch (_: Exception) {
-            listening = false
-            voiceHint = "Não consegui abrir o microfone."
-        }
+        listening = true
+        onListeningChange(true)
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (gen != listenGeneration || !listening) return@postDelayed
+            try {
+                r.cancel()
+            } catch (_: Exception) {
+            }
+            try {
+                r.startListening(listenIntent)
+            } catch (_: Exception) {
+                if (gen == listenGeneration) {
+                    listening = false
+                    voiceHint = "Não consegui abrir o microfone."
+                }
+            }
+        }, 220L)
     }
 
     fun stopListening() {
@@ -234,6 +249,39 @@ fun ChatDialog(
 
     BackHandler(onBack = { close() })
 
+    LaunchedEffect(listening) {
+        onListeningChange(listening)
+    }
+
+    LaunchedEffect(autoListenKey) {
+        if (autoListenKey > 0L && !listening) {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (granted) beginListening() else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(messages.size, thinking, speaking) {
+        if (pendingVoiceReply && !thinking && !speaking) {
+            val last = messages.lastOrNull()
+            if (last != null && !last.fromUser) {
+                pendingVoiceReply = false
+                if (continuousConversation) {
+                    kotlinx.coroutines.delay(800)
+                    if (!listening) {
+                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        if (granted) beginListening()
+                    }
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onListeningChange(false) }
+    }
+
     DisposableEffect(recognizer) {
         if (recognizer != null) {
             recognizer.setRecognitionListener(object : RecognitionListener {
@@ -267,7 +315,7 @@ fun ChatDialog(
                         .orEmpty()
                         .trim()
                     if (spoken.isNotEmpty()) {
-                        sendText(spoken)
+                        sendText(spoken, fromVoice = true)
                     } else {
                         voiceHint = "Não entendi direitinho. Pode falar de novo?"
                     }
@@ -408,6 +456,7 @@ fun ChatDialog(
                         mood = displayMood,
                         behavior = displayBehavior,
                         modifier = Modifier.size(width = 120.dp, height = 96.dp),
+                        speaking = speaking,
                         onTap = onRobotTap,
                         onLongPress = onRobotLongPress,
                         onDoubleTap = onRobotDoubleTap
@@ -452,6 +501,7 @@ fun ChatDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
+                        speaking = speaking,
                         onTap = onRobotTap,
                         onLongPress = onRobotLongPress,
                         onDoubleTap = onRobotDoubleTap

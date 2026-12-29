@@ -17,17 +17,25 @@ data class ChatReply(
 object Personality {
 
     fun ttsStyle(mood: LooiMood): String = when (mood) {
-        LooiMood.TRISTE -> "sad, soft and slow"
-        LooiMood.SONOLENTO, LooiMood.DORMINDO -> "sleepy, quiet whisper"
-        LooiMood.IRRITADO -> "annoyed and slightly sarcastic"
-        LooiMood.EMPOLGADO -> "excited and energetic"
-        LooiMood.FELIZ -> "cheerful, friendly and playful"
-        LooiMood.BRINCALHAO -> "playful and mischievous"
-        LooiMood.ASSUSTADO -> "surprised and nervous"
-        LooiMood.ENVERGONHADO -> "shy and sweet"
-        LooiMood.SOLITARIO -> "lonely, gentle and hopeful"
-        LooiMood.CURIOSO -> "curious and friendly"
-        LooiMood.SURPRESO -> "surprised and lively"
+        LooiMood.FELIZ -> "warm, cheerful and affectionate"
+        LooiMood.EMPOLGADO -> "excited, energetic and fast-paced"
+        LooiMood.CURIOSO -> "curious, playful and inquisitive"
+        LooiMood.BRINCALHAO -> "mischievous, lighthearted and smiling"
+        LooiMood.IRRITADO -> "dramatic, grumpy yet cute"
+        LooiMood.TRISTE, LooiMood.SOLITARIO -> "gentle, soft and empathetic"
+        LooiMood.ENVERGONHADO -> "shy, hesitant and sweet"
+        LooiMood.SONOLENTO, LooiMood.DORMINDO -> "sleepy, slow and hushed"
+        LooiMood.ASSUSTADO, LooiMood.SURPRESO -> "surprised, lively and playful"
+    }
+
+    fun ttsStyle(mood: LooiMood, behavior: LooiBehavior?): String = when (behavior) {
+        LooiBehavior.CARINHOSO -> "warm, cheerful and affectionate"
+        LooiBehavior.SARCASTICO -> "witty, deadpan and lightly sarcastic"
+        LooiBehavior.TRAVESSO -> "mischievous, lighthearted and smiling"
+        LooiBehavior.CARENTE -> "shy, hesitant and sweet"
+        LooiBehavior.COMPETITIVO -> "excited, energetic and fast-paced"
+        LooiBehavior.ATENTO, LooiBehavior.EXPLORADOR -> "curious, playful and inquisitive"
+        else -> ttsStyle(mood)
     }
 
     private val jokes = listOf(

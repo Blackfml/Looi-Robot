@@ -14,13 +14,16 @@ import java.net.URL
 
 data class AiTurn(val fromUser: Boolean, val text: String)
 
+data class AiAction(val name: String, val args: String)
+
 data class AiResult(
     val reply: String,
     val mood: LooiMood?,
     val behavior: LooiBehavior?,
     val facts: List<FactDraft>,
     val tokensIn: Int,
-    val tokensOut: Int
+    val tokensOut: Int,
+    val actions: List<AiAction> = emptyList()
 )
 
 data class AiAudio(val pcm: ByteArray, val sampleRate: Int)
@@ -33,7 +36,7 @@ object GeminiClient {
     private val textModels = listOf(LooiSettings.MODEL_FAST, LooiSettings.MODEL_DEEP)
     private val ttsModels = listOf("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts")
     private const val VOICE = "Charon"
-    private const val TTS_STYLE = "cheerful, friendly and playful"
+    private const val TTS_STYLE = "warm, cheerful and affectionate"
     private const val MAX_TTS_CHARS = 420
 
     private class HttpResult(val code: Int, val body: String, val retryAfterMs: Long? = null)
@@ -202,11 +205,18 @@ object GeminiClient {
             JSONObject().apply {
                 put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
                 put("contents", JSONArray().apply {
-                    turns.forEach { t ->
+                    if (turns.isEmpty()) {
                         put(JSONObject().apply {
-                            put("role", if (t.fromUser) "user" else "model")
-                            put("parts", JSONArray().put(JSONObject().put("text", t.text)))
+                            put("role", "user")
+                            put("parts", JSONArray().put(JSONObject().put("text", "…")))
                         })
+                    } else {
+                        turns.forEach { t ->
+                            put(JSONObject().apply {
+                                put("role", if (t.fromUser) "user" else "model")
+                                put("parts", JSONArray().put(JSONObject().put("text", t.text)))
+                            })
+                        }
                     }
                 })
                 put("generationConfig", JSONObject().apply {
@@ -219,6 +229,42 @@ object GeminiClient {
             }
         }
         val response = postWithFallback(models, apiKey, payload, 45_000)
+        return parseChatResponse(response, maxOutputTokens)
+    }
+
+    suspend fun vision(
+        apiKey: String,
+        prompt: String,
+        jpeg: ByteArray,
+        systemPrompt: String,
+        maxOutputTokens: Int = 260,
+        preferredModel: String? = null
+    ): AiResult {
+        val models = (listOfNotNull(preferredModel) + textModels).distinct()
+        val b64 = android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)
+        val payload: (String) -> JSONObject = { model ->
+            JSONObject().apply {
+                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+                put("contents", JSONArray().put(JSONObject().apply {
+                    put("role", "user")
+                    put("parts", JSONArray().put(JSONObject().put("text", prompt)).put(JSONObject().apply {
+                        put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64))
+                    }))
+                }))
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.6f)
+                    put("maxOutputTokens", maxOutputTokens)
+                    put("responseMimeType", "application/json")
+                    put("responseSchema", responseSchema())
+                    thinkingConfig(model)?.let { put("thinkingConfig", it) }
+                })
+            }
+        }
+        val response = postWithFallback(models, apiKey, payload, 60_000)
+        return parseChatResponse(response, maxOutputTokens)
+    }
+
+    private fun parseChatResponse(response: JSONObject, maxOutputTokens: Int): AiResult {
         val candidate = response.optJSONArray("candidates")?.optJSONObject(0)
         val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
         val raw = buildString {
@@ -242,7 +288,7 @@ object GeminiClient {
             if (loose.isNotEmpty()) {
                 return AiResult(loose, null, null, emptyList(), tokensIn, tokensOut)
             }
-            val cleaned = raw.replace(Regex("[{}\\[\\]\"]"), " ").replace(Regex("\\s+"), " ").trim()
+            val cleaned = raw.replace(Regex("[{}\\[\\]\\\"]"), " ").replace(Regex("\\s+"), " ").trim()
             return AiResult(cleaned.take(600).ifBlank { "Hum... me perdi nos pensamentos. Pode repetir?" }, null, null, emptyList(), tokensIn, tokensOut)
         }
         val reply = json.optString("reply", "").trim()
@@ -261,27 +307,36 @@ object GeminiClient {
                 facts.add(FactDraft(text, cat, "ai"))
             }
         }
-        return AiResult(reply, mood, behavior, facts.distinctBy { Brain.normalizeText(it.text) }.take(4), tokensIn, tokensOut)
+        val actions = mutableListOf<AiAction>()
+        val actionsArr = json.optJSONArray("actions")
+        if (actionsArr != null) {
+            for (i in 0 until actionsArr.length()) {
+                val o = actionsArr.optJSONObject(i) ?: continue
+                val name = o.optString("name", "").trim()
+                if (name in TOOL_NAMES) actions.add(AiAction(name, o.optString("args", "").ifBlank { "{}" }))
+            }
+        }
+        return AiResult(reply, mood, behavior, facts.distinctBy { Brain.normalizeText(it.text) }.take(4), tokensIn, tokensOut, actions.take(3))
     }
 
-    suspend fun speak(apiKey: String, text: String, style: String = TTS_STYLE): AiAudio {
+    suspend fun speak(apiKey: String, text: String, style: String = TTS_STYLE, voiceName: String = VOICE): AiAudio {
         val clean = text.trim().replace(Regex("\\s+"), " ").take(MAX_TTS_CHARS)
+        val voice = voiceName.trim().ifBlank { VOICE }
         if (clean.isEmpty()) throw GeminiException("Texto vazio para a voz.")
         val safeStyle = style.trim().ifBlank { TTS_STYLE }
         val payload: (String) -> JSONObject = { _ ->
             JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("role", "user")
-                    put("parts", JSONArray().put(JSONObject().apply {
-                        put("text", clean)
-                        put("speech_metadata", JSONObject().put("style", safeStyle))
-                    }))
+                    put("parts", JSONArray().put(JSONObject().put("text", clean)))
                 }))
                 put("generationConfig", JSONObject().apply {
                     put("responseModalities", JSONArray().put("AUDIO"))
                     put("speechConfig", JSONObject().apply {
                         put("languageCode", "pt-BR")
-                        put("voiceConfig", JSONObject().put("voice", VOICE))
+                        put("voiceConfig", JSONObject().apply {
+                            put("prebuiltVoiceConfig", JSONObject().put("voiceName", voice))
+                        })
                     })
                 })
             }
@@ -302,7 +357,7 @@ object GeminiClient {
                 }
             }
         }
-        if (data.isEmpty()) throw GeminiException("A voz do Charon não retornou áudio.")
+        if (data.isEmpty()) throw GeminiException("A voz $voice não retornou áudio.")
         val raw = android.util.Base64.decode(data, android.util.Base64.DEFAULT)
         val pcm = stripWavIfNeeded(raw)
         if (pcm.isEmpty()) throw GeminiException("Áudio vazio recebido.")
@@ -355,7 +410,14 @@ object GeminiClient {
         return (if (end >= 0) inner.substring(0, end) else inner).trim()
     }
 
-    private fun responseSchema(): JSONObject {
+    val TOOL_NAMES = listOf(
+        "create_reminder", "list_reminders", "complete_reminder", "delete_reminder",
+        "save_memory", "forget_memory", "get_weather", "get_news", "set_mood",
+        "look_at_camera", "take_photo", "read_text_from_camera", "play_game",
+        "inspect_pc_screen", "get_pc_status", "send_to_pc_clipboard", "pc_media_control", "open_url_on_pc"
+    )
+
+    fun responseSchema(): JSONObject {
         fun enumProp(values: List<String>) = JSONObject().apply {
             put("type", "STRING")
             put("enum", JSONArray(values))
@@ -378,9 +440,20 @@ object GeminiClient {
                         put("required", JSONArray().put("text").put("category"))
                     })
                 })
+                put("actions", JSONObject().apply {
+                    put("type", "ARRAY")
+                    put("items", JSONObject().apply {
+                        put("type", "OBJECT")
+                        put("properties", JSONObject().apply {
+                            put("name", enumProp(TOOL_NAMES))
+                            put("args", JSONObject().apply { put("type", "STRING"); put("description", "Objeto JSON em string com os argumentos da ferramenta") })
+                        })
+                        put("required", JSONArray().put("name"))
+                    })
+                })
             })
             put("required", JSONArray().put("reply").put("mood"))
-            put("propertyOrdering", JSONArray().put("reply").put("mood").put("behavior").put("memories"))
+            put("propertyOrdering", JSONArray().put("reply").put("mood").put("behavior").put("memories").put("actions"))
         }
     }
 }

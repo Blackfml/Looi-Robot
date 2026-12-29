@@ -62,6 +62,8 @@ fun RobotStage(
     mood: LooiMood,
     behavior: LooiBehavior?,
     modifier: Modifier = Modifier,
+    speaking: Boolean = false,
+    amplitude: Float = 0f,
     onTap: () -> Unit = {},
     onLongPress: () -> Unit = {},
     onDoubleTap: () -> Unit = {}
@@ -79,6 +81,7 @@ fun RobotStage(
     val eyeBase by animateColorAsState(targetEyeBase, tween(300), label = "eyeBase")
     val tilt by animateFloatAsState(motion.tiltDeg, spring(dampingRatio = 0.45f, stiffness = 180f), label = "tilt")
     val lower by animateFloatAsState(motion.lowerUnits, tween(520), label = "lower")
+    val lipSyncMouth = rememberLipSyncMouthOpen(speaking, amplitude)
 
     val durationMsState by rememberUpdatedState(motion.durationMs.coerceAtLeast(180).toFloat())
     var phase by remember { mutableFloatStateOf(0f) }
@@ -140,7 +143,8 @@ fun RobotStage(
                     blink = blink,
                     tiltDeg = tilt,
                     lower = lower,
-                    motion = motion
+                    motion = motion,
+                    mouthOpen = lipSyncMouth
                 )
             }
         }

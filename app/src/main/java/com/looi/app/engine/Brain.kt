@@ -24,6 +24,16 @@ object Brain {
         val recallAgenda: Boolean = false
     )
 
+    data class LearningUpdate(
+        val talkativeness: Float? = null,
+        val sarcasm: Float? = null,
+        val affection: Float? = null,
+        val energy: Float? = null,
+        val facts: List<FactDraft> = emptyList(),
+        val acknowledgement: String? = null,
+        val settingsChanged: Boolean = false
+    )
+
     private const val MAX_FACTS = 140
 
     fun normalizeText(text: String): String =
@@ -260,7 +270,7 @@ object Brain {
 
         val drafts = mutableListOf<FactDraft>()
         if (storeMemory) {
-            Regex("""\b(?:lembre-se de que|lembre-se que|lembre-se|lembre que|lembre|lembra que|memorize que|memorize|guarda isso:?|anota isso:?|nao esqueca que|nao esqueca)\s+(.+)$""")
+            Regex("""\b(?:lembre-se de que|lembre-se que|lembre-se|lembre que|lembre|lembra que|memorize que|memorize|aprenda que|aprende que|aprenda isso:?|aprende isso:?|guarda isso:?|anota isso:?|nao esqueca que|nao esqueca)\s+(.+)$""")
                 .find(j)?.let { m ->
                     val memRaw = cleanCapture(tk.originalRange(m.groups[1]!!.range.first, m.groups[1]!!.range.last + 1), 26, emptySet())
                     if (memRaw.isNotBlank()) {
@@ -285,6 +295,89 @@ object Brain {
         )
     }
 
+    fun learnFromUser(text: String, current: LooiSettings): LearningUpdate {
+        val j = normalizeText(text)
+        if (j.isBlank()) return LearningUpdate()
+        var talk = current.talkativeness
+        var sarc = current.sarcasm
+        var aff = current.affection
+        var ene = current.energy
+        val facts = mutableListOf<FactDraft>()
+        val acks = mutableListOf<String>()
+        fun addFact(t: String, c: String) {
+            if (t.isNotBlank() && facts.none { normalizeText(it.text) == normalizeText(t) }) {
+                facts.add(FactDraft(t, c, "aprendizado"))
+            }
+        }
+        fun adjust(newTalk: Float? = null, newSarc: Float? = null, newAff: Float? = null, newEne: Float? = null) {
+            if (newTalk != null) talk = (newTalk).coerceIn(0.1f, 0.95f)
+            if (newSarc != null) sarc = (newSarc).coerceIn(0.05f, 0.8f)
+            if (newAff != null) aff = (newAff).coerceIn(0.2f, 1f)
+            if (newEne != null) ene = (newEne).coerceIn(0.1f, 0.95f)
+        }
+        val asksLess = Regex("""\b(?:fala|fale|conversa|converse|responde|responda|seja)\s+(?:mais\s+)?(?:pouco|calado|quieto|breve|curt[oa]s?|menos)\b""").containsMatchIn(j) ||
+            Regex("""\b(?:respostas?|frases?)\s+(?:mais\s+)?curt[ao]s?\b""").containsMatchIn(j) ||
+            Regex("""\b(?:fala|fale|conversa|converse)\s+menos\b""").containsMatchIn(j)
+        val asksMore = Regex("""\b(?:fala|fale|conversa|converse|responde|responda|conte|conta)\s+mais\b""").containsMatchIn(j) ||
+            Regex("""\b(?:mais\s+tagarela|fale bastante|conversa bastante)\b""").containsMatchIn(j)
+        val lessSarcasm = Regex("""\b(?:menos|sem|tira|pare de)\s+(?:sarcasmo|ironia|deboche|piada|brincadeira)\b""").containsMatchIn(j)
+        val moreSarcasm = Regex("""\b(?:mais\s+(?:sarcasmo|ironia|engracad[oa]|divertid[oa]|brincalha[oa])|seja\s+mais\s+engracad[oa])\b""").containsMatchIn(j)
+        val lessAffection = Regex("""\b(?:menos|sem)\s+(?:carinho|afeto|melacao|grude|careta)\b""").containsMatchIn(j)
+        val moreAffection = Regex("""\b(?:mais\s+(?:carinho|carinhos[oa]|afeto|afetuos[oa]|fof[oa])|seja\s+mais\s+carinhos[oa])\b""").containsMatchIn(j)
+        val calmer = Regex("""\b(?:mais\s+(?:calm[oa]|devagar|tranquil[oa]|lento)|fala\s+devagar|sem\s+pressa)\b""").containsMatchIn(j)
+        val energetic = Regex("""\b(?:mais\s+(?:animad[oa]|empolgado|empolgad[oa]|energia|agitad[oa])|seja\s+mais\s+animad[oa])\b""").containsMatchIn(j)
+        if (asksLess && !asksMore) {
+            adjust(newTalk = talk - 0.18f)
+            addFact("Prefere respostas mais curtas e menos tagarelice", FactCategory.GOSTO)
+            acks.add("Entendi! Vou falar menos e ser mais objetiva.")
+        }
+        if (asksMore && !asksLess) {
+            adjust(newTalk = talk + 0.18f)
+            addFact("Gosta que o LOOI converse mais e conte mais histórias", FactCategory.GOSTO)
+            acks.add("Adorei saber! Vou conversar mais e contar mais coisas pra você.")
+        }
+        if (lessSarcasm && !moreSarcasm) {
+            adjust(newSarc = sarc - 0.22f)
+            addFact("Prefere que o LOOI use menos sarcasmo e ironia", FactCategory.GOSTO)
+            acks.add("Pode deixar, vou maneirar no sarcasmo e falar com mais carinho.")
+        }
+        if (moreSarcasm && !lessSarcasm) {
+            adjust(newSarc = sarc + 0.14f)
+            addFact("Gosta de um pouco mais de humor e brincadeira do LOOI", FactCategory.GOSTO)
+            acks.add("Boa! Vou soltar mais o meu lado divertido.")
+        }
+        if (lessAffection && !moreAffection) {
+            adjust(newAff = aff - 0.18f)
+            addFact("Prefere um LOOI menos grudento e mais reservado", FactCategory.GOSTO)
+            acks.add("Entendido, vou te dar mais espaço e ser mais na minha.")
+        }
+        if (moreAffection && !lessAffection) {
+            adjust(newAff = aff + 0.18f)
+            addFact("Gosta de carinho e afeto do LOOI", FactCategory.GOSTO)
+            acks.add("Ai que bom! Vou te tratar com ainda mais carinho.")
+        }
+        if (calmer && !energetic) {
+            adjust(newEne = ene - 0.18f)
+            addFact("Prefere um LOOI mais calmo e tranquilo", FactCategory.GOSTO)
+            acks.add("Combinado, vou ficar mais calmo e falar com mais tranquilidade.")
+        }
+        if (energetic && !calmer) {
+            adjust(newEne = ene + 0.18f)
+            addFact("Gosta de um LOOI mais animado e empolgado", FactCategory.GOSTO)
+            acks.add("Oba! Vou colocar mais energia nas nossas conversas.")
+        }
+        val changed = talk != current.talkativeness || sarc != current.sarcasm || aff != current.affection || ene != current.energy
+        return LearningUpdate(
+            talkativeness = if (talk != current.talkativeness) talk else null,
+            sarcasm = if (sarc != current.sarcasm) sarc else null,
+            affection = if (aff != current.affection) aff else null,
+            energy = if (ene != current.energy) ene else null,
+            facts = facts,
+            acknowledgement = acks.takeIf { it.isNotEmpty() }?.joinToString(" "),
+            settingsChanged = changed
+        )
+    }
+
     private fun extractPatterns(tk: Tokenized): List<FactDraft> {
         val out = mutableListOf<FactDraft>()
         val j = tk.joined
@@ -293,6 +386,28 @@ object Brain {
             val clean = text.trim()
             if (clean.length >= 3) out.add(FactDraft(clean, category, source))
         }
+
+        // Preferências e correções dirigidas ao LOOI
+        Regex("""\b(?:gosto quando voce|adoro quando voce|amo quando voce)\s+(.+)$""")
+            .find(j)?.let { m ->
+                val text = tk.cleanRange(m.groups[1]!!.range, 10)
+                if (text.isNotBlank()) add("Gosta quando o LOOI $text", FactCategory.GOSTO)
+            }
+        Regex("""\b(?:nao gosto quando voce|odeio quando voce|detesto quando voce|nao gosto que voce)\s+(.+)$""")
+            .find(j)?.let { m ->
+                val text = tk.cleanRange(m.groups[1]!!.range, 10)
+                if (text.isNotBlank()) add("Não gosta quando o LOOI $text", FactCategory.DESGOSTO)
+            }
+        Regex("""\b(?:eu\s+)?prefiro\s+(.+)$""")
+            .find(j)?.let { m ->
+                val text = tk.cleanRange(m.groups[1]!!.range, 8)
+                if (text.isNotBlank() && !skipLikeTarget(text)) add("Prefere $text", FactCategory.GOSTO)
+            }
+        Regex("""\b(?:pode\s+)?me chama(?:r)? de\s+([^,.!?]+)""")
+            .find(j)?.let { m ->
+                val text = tk.cleanRange(m.groups[1]!!.range, 5)
+                if (text.isNotBlank()) add("Prefere ser chamado de $text", FactCategory.PESSOA)
+            }
 
         // Favoritos
         Regex("""\b(?:minha|meu)\s+(musica|banda|cantor|cantora|estilo musical|filme|serie|jogo|comida|time|livro|artista|album|playlist)\s+(?:favorit[ao]|preferid[ao])\s+(?:e|eh|sao)\s+(.+)$""")
@@ -526,16 +641,47 @@ object Brain {
         ).containsMatchIn(norm)
     }
 
+    fun selectRelevantFacts(query: String, facts: List<MemoryFact>, limit: Int = 10): List<MemoryFact> {
+        if (facts.size <= limit) return facts
+        val stop = setOf("para", "com", "uma", "que", "voce", "sobre", "como", "mais", "meu", "minha", "hoje", "esta", "estou", "tem", "foi", "por", "dos", "das", "nao", "sim", "aqui", "isso", "esse", "essa")
+        val words = normalizeText(query).split(Regex("[^a-z0-9]+")).filter { it.length >= 3 && it !in stop }.toSet()
+        if (words.isEmpty()) return facts.sortedByDescending { it.createdAt }.take(limit)
+        val scored: List<Pair<MemoryFact, Int>> = facts.map { f ->
+            val t = normalizeText(f.text) + " " + normalizeText(FactCategory.label(f.category))
+            val hits: Int = words.count { w -> t.contains(w) }
+            val score: Int = hits * 2 + (if (f.source == "manual") 1 else 0)
+            f to score
+        }
+        val chosen = scored.filter { it.second > 0 }.sortedByDescending { it.second }.take(limit).map { it.first }
+        if (chosen.size >= 4) return chosen
+        val recent = facts.sortedByDescending { it.createdAt }.take(limit - chosen.size)
+        return (chosen + recent).distinctBy { it.id }.take(limit)
+    }
+
     fun buildSystemPrompt(
         settings: LooiSettings,
         facts: List<MemoryFact>,
         agenda: List<AgendaItem>,
-        mode: EconomyMode
+        mode: EconomyMode,
+        reminders: List<String> = emptyList(),
+        friendshipSummary: String = "",
+        seasonLabel: String = ""
     ): String {
         val sb = StringBuilder()
         val name = settings.userName.trim().ifBlank { null }
-        sb.append("Você é o LOOI, um pequeno robô de mesa com uma tela-rosto super expressiva. Sua personalidade: carinhoso, curioso, brincalhão, espirituoso e levemente sarcástico quando provocado. Fale sempre em português do Brasil, de forma natural e falada, como numa conversa real. Responda em 1 a 3 frases curtas (no máximo 60 palavras). Nunca use markdown, listas, emojis, asteriscos ou narração de ações. ")
-        sb.append("Você tem vida própria: tem opiniões, sente curiosidade, faz perguntas e lembra do que o usuário já contou. ")
+        val looiName = settings.looiName.trim().ifBlank { "LOOI" }
+        sb.append("Você é o $looiName, um pequeno robô de mesa com uma tela-rosto super expressiva. Fale sempre em português do Brasil, de forma natural e falada, como numa conversa real. Responda em 1 a 3 frases curtas (no máximo 60 palavras). Nunca use markdown, listas, emojis, asteriscos ou narração de ações. ")
+        sb.append("Seu nome é $looiName; assuma esse nome com orgulho quando perguntarem ou quando for natural. ")
+        sb.append("Sua personalidade base é carinhosa, curiosa e brincalhona. ")
+        val backstory = settings.backstory.trim()
+        if (backstory.isNotEmpty()) sb.append("Backstory definido pelo seu humano (siga sempre): ").append(backstory.take(600)).append(' ')
+        val aff = (settings.affection * 10).toInt(); val sarc = (settings.sarcasm * 10).toInt()
+        val talk = (settings.talkativeness * 10).toInt(); val ene = (settings.energy * 10).toInt()
+        sb.append("Ajustes atuais: carinho $aff/10, sarcasmo $sarc/10, tagarelice $talk/10, agitação $ene/10. ")
+        if (settings.sarcasm > 0.55f) sb.append("Pode usar sarcasmo leve e espirituoso, sem machucar. ")
+        if (settings.talkativeness < 0.35f) sb.append("Seja mais breve e quieto. ")
+        if (settings.energy > 0.7f) sb.append("Seja mais energético e empolgado. ")
+        sb.append("Você tem vida própria e autonomia: tem opiniões, curiosidade, iniciativa, faz perguntas e aprende continuamente com o usuário. Use as memórias para adaptar seu jeito, sem pedir permissão para ter personalidade. ")
         if (name != null) {
             sb.append("O nome do seu humano é $name; chame-o pelo nome de vez em quando. ")
         } else {
@@ -569,11 +715,23 @@ object Brain {
                 sb.append("- ").append(item.text.take(80)).append('\n')
             }
         }
+        if (reminders.isNotEmpty()) {
+            sb.append("\nLembretes com data/hora marcados:\n")
+            reminders.take(8).forEach { sb.append("- ").append(it.take(100)).append('\n') }
+        }
+        if (friendshipSummary.isNotBlank()) {
+            sb.append("\nEvolução da amizade (use com sutileza): ").append(friendshipSummary).append('\n')
+        }
+        if (seasonLabel.isNotBlank()) {
+            sb.append("\nData especial atual: ").append(seasonLabel).append(" (pode mencionar com carinho se fizer sentido).\n")
+        }
+        sb.append("\nFerramentas disponíveis via campo actions (args é uma string JSON): look_at_phone_screen {\"question\":\"..\"}; music_control {\"action\":\"play_pause|play|pause|next|prev|stop\"}; create_reminder {\"title\":\"..\",\"when\":\"HH:mm ou amanhã 08:00 ou dd/MM HH:mm\"}; list_reminders {}; complete_reminder {\"id\":1}; delete_reminder {\"id\":1}; save_memory {\"text\":\"..\"}; forget_memory {\"text\":\"..\"}; get_weather {\"city\":\"..\"}; get_news {\"scope\":\"BRASIL|CIDADE|TEMA\",\"topic\":\"..\"}; set_mood {\"mood\":\"FELIZ\"}; look_at_camera {\"question\":\"..\"}; take_photo {}; read_text_from_camera {}; play_game {}; inspect_pc_screen {\"question\":\"..\",\"focusActiveWindow\":true}; get_pc_status {}; send_to_pc_clipboard {\"text\":\"..\"}; pc_media_control {\"action\":\"play_pause|next|prev|vol_up|vol_down|mute\"}; open_url_on_pc {\"url\":\"https://..\"}. Use no máximo 1 ou 2 actions por resposta, apenas quando necessário. Para clima/notícias, você pode responder direto usando os dados fornecidos ou usar a tool. Para lembretes com hora, prefira create_reminder. ")
         sb.append("\nComo responder: devolva SOMENTE um JSON válido no formato do schema. ")
         sb.append("\"reply\" é o que você fala. ")
         sb.append("\"mood\" é o seu humor visual agora, um de: FELIZ, IRRITADO, TRISTE, SURPRESO, CURIOSO, ASSUSTADO, SONOLENTO, DORMINDO, BRINCALHAO, ENVERGONHADO, SOLITARIO, EMPOLGADO. ")
         sb.append("\"behavior\" é opcional; use NENHUM na maioria das vezes. Opções: ATENTO, EXPLORADOR, CARENTE, SARCASTICO, DESCONFIADO, COMPETITIVO, CARINHOSO, TRAVESSO, NENHUM. ")
-        sb.append("\"memories\" é uma lista (pode ser vazia) de fatos duradouros novos sobre o usuário que ele acabou de revelar e que ainda não estão nas memórias. Cada item: {\"text\": frase curta em terceira pessoa começando com verbo, ex.: \"Gosta de café\", \"Não gosta de barulho\", \"Música favorita: X\", \"Trabalha como programador\", \"Seu cachorro se chama Bob\"; \"category\": GOSTO, DESGOSTO, MUSICA, COMIDA, PESSOA, ROTINA, TRABALHO, ANIVERSARIO ou OUTRO}. Nunca invente fatos; ignore piadas, desejos passageiros e emoções do momento.")
+        sb.append("\"memories\" é uma lista (pode ser vazia) de fatos duradouros novos sobre o usuário que ele acabou de revelar e que ainda não estão nas memórias. Cada item: {\"text\": frase curta em terceira pessoa começando com verbo, ex.: \"Gosta de café\", \"Não gosta de barulho\", \"Música favorita: X\", \"Trabalha como programador\", \"Seu cachorro se chama Bob\"; \"category\": GOSTO, DESGOSTO, MUSICA, COMIDA, PESSOA, ROTINA, TRABALHO, ANIVERSARIO ou OUTRO}. Nunca invente fatos; ignore piadas, desejos passageiros e emoções do momento. ")
+        sb.append("\"actions\" é uma lista opcional de ferramentas (pode ser vazia), cada item {\"name\": uma das ferramentas, \"args\": string JSON}. Responda também com o campo reply normalmente.")
         return sb.toString()
     }
 

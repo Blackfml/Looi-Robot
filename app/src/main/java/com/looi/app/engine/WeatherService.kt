@@ -1,7 +1,12 @@
 package com.looi.app.engine
 
+import android.Manifest
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.LocationManager
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -11,6 +16,15 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 
+data class WeatherDay(
+    val date: String,
+    val maxC: Int,
+    val minC: Int,
+    val rainProb: Int,
+    val code: Int,
+    val description: String
+)
+
 data class WeatherInfo(
     val city: String,
     val tempC: Int,
@@ -18,7 +32,9 @@ data class WeatherInfo(
     val description: String,
     val humidity: Int,
     val windKmh: Int,
-    val code: Int
+    val code: Int,
+    val isDay: Boolean = true,
+    val days: List<WeatherDay> = emptyList()
 ) {
     fun spoken(): String {
         val sb = StringBuilder()
@@ -33,12 +49,79 @@ data class WeatherInfo(
         }
         return sb.toString()
     }
+
+    fun detailedSpoken(): String {
+        val base = spoken()
+        val today = days.firstOrNull() ?: return base
+        val extra = StringBuilder(base)
+        extra.append(" Hoje a máxima é de ").append(today.maxC).append(" graus e a mínima de ")
+            .append(today.minC).append(" graus.")
+        if (today.rainProb >= 40) extra.append(" Há ").append(today.rainProb).append(" por cento de chance de chuva.")
+        val tomorrow = days.getOrNull(1)
+        if (tomorrow != null) {
+            extra.append(" Amanhã: ").append(tomorrow.description).append(", entre ")
+                .append(tomorrow.minC).append(" e ").append(tomorrow.maxC).append(" graus.")
+        }
+        return extra.toString()
+    }
+}
+
+fun describeWmo(code: Int): String = when (code) {
+    0 -> "céu limpo"
+    1 -> "quase limpo"
+    2 -> "parcialmente nublado"
+    3 -> "nublado"
+    45, 48 -> "com névoa"
+    51, 53, 55 -> "garoa fraca"
+    56, 57 -> "garoa congelante"
+    61 -> "chuva fraca"
+    63 -> "chuva moderada"
+    65 -> "chuva forte"
+    66, 67 -> "chuva congelante"
+    71, 73, 75 -> "neve"
+    77 -> "grãos de neve"
+    80, 81, 82 -> "pancadas de chuva"
+    85, 86 -> "pancadas de neve"
+    95 -> "trovoada"
+    96, 99 -> "trovoada com granizo"
+    else -> "tempo variável"
 }
 
 class WeatherService(context: Context) {
 
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences("looi_weather", Context.MODE_PRIVATE)
+        appContext.getSharedPreferences("looi_weather", Context.MODE_PRIVATE)
+
+    suspend fun cityFromLocation(): Pair<String?, String> = withContext(Dispatchers.IO) {
+        val granted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return@withContext null to "Permita o acesso à localização aproximada para eu descobrir sua cidade."
+        val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            ?: return@withContext null to "Serviço de localização indisponível neste aparelho."
+        val location = try {
+            listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+                .mapNotNull { provider ->
+                    runCatching { if (lm.isProviderEnabled(provider)) lm.getLastKnownLocation(provider) else null }.getOrNull()
+                }
+                .filter { System.currentTimeMillis() - it.time < 24 * 60 * 60 * 1000L }
+                .maxByOrNull { it.time }
+        } catch (_: SecurityException) {
+            null
+        } ?: return@withContext null to "Não consegui obter uma localização recente. Ative o GPS/rede e tente de novo, ou digite a cidade."
+        val city = try {
+            @Suppress("DEPRECATION")
+            val addresses = Geocoder(appContext, Locale("pt", "BR")).getFromLocation(location.latitude, location.longitude, 1).orEmpty()
+            val a = addresses.firstOrNull()
+            val locality = a?.locality ?: a?.subAdminArea ?: a?.adminArea
+            val uf = a?.adminArea?.takeIf { it.length == 2 }
+            if (locality.isNullOrBlank()) null else if (uf != null) "$locality, $uf" else locality
+        } catch (_: Exception) {
+            null
+        }
+        if (city.isNullOrBlank()) null to "Não consegui descobrir o nome da cidade. Digite manualmente."
+        else city to "Cidade detectada: $city"
+    }
 
     suspend fun get(cityName: String, force: Boolean = false): WeatherInfo = withContext(Dispatchers.IO) {
         val city = cityName.trim()
@@ -142,6 +225,8 @@ class WeatherService(context: Context) {
         } catch (_: Exception) {
         }
     }
+
+    fun cached(cityName: String): WeatherInfo? = loadCached(cityName.trim())
 
     private fun loadCached(city: String): WeatherInfo? {
         return try {

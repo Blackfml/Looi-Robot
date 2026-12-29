@@ -71,7 +71,12 @@ internal fun DrawScope.drawFace(
     accent: Color,
     phase: Float,
     blink: Float,
-    effect: EffectStyle = EffectStyle.NONE
+    effect: EffectStyle = EffectStyle.NONE,
+    mouthOpen: Float = -1f,
+    lookOverride: Offset? = null,
+    winkLeft: Boolean = false,
+    winkRight: Boolean = false,
+    dizzy: Boolean = false
 ) {
     drawCircle(
         brush = Brush.radialGradient(
@@ -86,10 +91,18 @@ internal fun DrawScope.drawFace(
         drawBlush(102f, 172f, spec.blush)
         drawBlush(258f, 172f, spec.blush)
     }
-    drawLooiEye(spec.left, EYE_LEFT_X, EYE_Y, spec.lookX, spec.lookY, eye, eyeBase, accent, phase, blink)
-    drawLooiEye(spec.right, EYE_RIGHT_X, EYE_Y, spec.lookX, spec.lookY, eye, eyeBase, accent, phase, blink)
+    val lx = lookOverride?.x ?: spec.lookX
+    val ly = lookOverride?.y ?: spec.lookY
+    if (dizzy) {
+        drawDizzyEye(EYE_LEFT_X, EYE_Y, eye, phase)
+        drawDizzyEye(EYE_RIGHT_X, EYE_Y, eye, phase)
+    } else {
+        drawLooiEye(spec.left, EYE_LEFT_X, EYE_Y, lx, ly, eye, eyeBase, accent, phase, blink, winkLeft)
+        drawLooiEye(spec.right, EYE_RIGHT_X, EYE_Y, lx, ly, eye, eyeBase, accent, phase, blink, winkRight)
+    }
     drawBrows(spec.brows, eye)
-    drawMouth(spec.mouth, spec.mouthScale, eye, eyeBase)
+    if (mouthOpen >= 0f) drawOpenMouth(mouthOpen, eye, eyeBase)
+    else drawMouth(spec.mouth, spec.mouthScale, eye, eyeBase)
     if (effect == EffectStyle.TEAR) drawTears(phase)
 }
 
@@ -122,13 +135,14 @@ private fun DrawScope.drawLooiEye(
     eyeBase: Color,
     accent: Color,
     phase: Float,
-    blink: Float
+    blink: Float,
+    forcedClosed: Boolean = false
 ) {
     val lx = cx + lookX * 7f
     val ly = cy + lookY * 6f
     val canBlink = shape == EyeShape.DOME || shape == EyeShape.WIDE || shape == EyeShape.SMALL ||
         shape == EyeShape.HALF || shape == EyeShape.HEART || shape == EyeShape.STAR
-    if (canBlink && blink > 0.55f) {
+    if (forcedClosed || (canBlink && blink > 0.55f)) {
         drawClosedLine(lx, ly, 44f, eye)
         return
     }
@@ -515,4 +529,39 @@ internal fun dropPath(cx: Float, cy: Float, r: Float): Path = Path().apply {
     cubicTo(cx + r * 0.9f, cy - r * 0.4f, cx + r, cy + r * 0.2f, cx, cy + r)
     cubicTo(cx - r, cy + r * 0.2f, cx - r * 0.9f, cy - r * 0.4f, cx, cy - r * 1.7f)
     close()
+}
+
+
+private fun DrawScope.drawOpenMouth(open: Float, eye: Color, eyeBase: Color) {
+    val o = open.coerceIn(0f, 1f)
+    val w = 30f + 12f * o
+    val h = 6f + 38f * o
+    val top = 168f
+    val p = Path().apply {
+        moveTo(180f - w, top)
+        quadraticBezierTo(180f, top + 8f, 180f + w, top)
+        quadraticBezierTo(180f, top + h * 1.35f, 180f - w, top)
+        close()
+    }
+    drawPath(p, color = Color(0xFF081018), alpha = 0.85f)
+    drawPath(p, brush = Brush.verticalGradient(listOf(eye, eyeBase), startY = top, endY = top + h), alpha = 0.95f)
+    drawPath(p, color = eye, style = Stroke(width = 3.5f, join = StrokeJoin.Round))
+    if (o > 0.35f) drawOval(color = MouthPink, topLeft = Offset(166f, top + h * 0.42f), size = Size(28f, h * 0.42f), alpha = 0.9f)
+}
+
+private fun DrawScope.drawDizzyEye(cx: Float, cy: Float, eye: Color, phase: Float) {
+    val turns = 2.4f
+    val p = Path()
+    val steps = 48
+    val rot = phase * 2f * PI.toFloat()
+    for (i in 0..steps) {
+        val t = i / steps.toFloat()
+        val r = 5f + 24f * t
+        val a = rot + t * turns * 2f * PI.toFloat()
+        val x = cx + r * kotlin.math.cos(a).toFloat()
+        val y = cy + r * kotlin.math.sin(a).toFloat()
+        if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+    }
+    drawPath(p, color = eye.copy(alpha = 0.22f), style = Stroke(width = 11f, cap = StrokeCap.Round))
+    drawPath(p, color = eye, style = Stroke(width = 5.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
