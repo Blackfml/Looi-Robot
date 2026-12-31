@@ -97,7 +97,7 @@ class PcAgentServer:
             "paused": self.paused,
             "watch": self.watch_enabled,
             "capabilities": ["screen", "mediaControl", "clipboard", "openUrlHttpsOnly", "watch"],
-            "version": "3.1",
+            "version": "4.1",
             "replySeq": self.last_reply_seq,
         }
 
@@ -277,7 +277,10 @@ class PcAgentServer:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            await self._send(websocket, {"type": "error", "message": f"Erro ao processar {kind}: {exc}"})
+            payload = {"type": "error", "message": f"Erro ao processar {kind}: {exc}"}
+            if kind == "request_screen":
+                payload["requestId"] = str(msg.get("requestId") or "")
+            await self._send(websocket, payload)
 
     async def _handle_screen(self, websocket, msg: dict) -> None:
         request_id = str(msg.get("requestId") or "")
@@ -298,7 +301,11 @@ class PcAgentServer:
                 capture_frame, monitor_id, max_width, quality, focus_rect
             )
         except Exception as exc:
-            await self._send(websocket, {"type": "error", "message": f"Falha ao capturar tela: {exc}"})
+            await self._send(websocket, {
+                "type": "error",
+                "requestId": request_id,
+                "message": f"Falha ao capturar tela: {exc}",
+            })
             return
         await self._send(websocket, {
             "type": "screen_frame",

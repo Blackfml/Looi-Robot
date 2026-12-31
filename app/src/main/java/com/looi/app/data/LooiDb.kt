@@ -3,13 +3,17 @@ package com.looi.app.data
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
+import com.looi.app.model.AgendaItem
+import com.looi.app.model.ChatMessage
 import com.looi.app.model.DreamNote
 import com.looi.app.model.FamilyNote
 import com.looi.app.model.FriendshipProgress
+import com.looi.app.model.MemoryFact
 import com.looi.app.model.MoodLog
 import com.looi.app.model.PersonProfile
 import com.looi.app.model.PhotoRecord
 import com.looi.app.model.Reminder
+import com.looi.app.util.LooiLog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
@@ -20,11 +24,12 @@ class LooiDb(context: Context) {
     private val appContext = context.applicationContext
     private val database: LooiRoomDatabase = Room.databaseBuilder(
         appContext, LooiRoomDatabase::class.java, "looi_room.db"
-    ).allowMainThreadQueries().fallbackToDestructiveMigration().build()
+    ).allowMainThreadQueries().build()
     private val dao = database.dao()
 
     init {
         importLegacyOnce()
+        importLegacyPrefsOnce()
     }
 
     @Synchronized
@@ -202,8 +207,66 @@ class LooiDb(context: Context) {
     fun kvGet(key: String): String? = read { d -> d.kvGet(key) }
     fun kvPut(key: String, value: String) = write { d -> d.kvPut(KvEntity(key, value)) }
 
+    fun loadFacts(): List<MemoryFact> {
+        val fromDb = BrainCodec.parseFacts(kvGet(KV_FACTS))
+        if (fromDb.isNotEmpty()) return fromDb
+        val legacyRaw = kvGet(KV_LEGACY_MEMORIES) ?: return emptyList()
+        val migrated = BrainCodec.legacyMemoriesToFacts(legacyRaw)
+        if (migrated.isNotEmpty()) {
+            write { d ->
+                d.kvPut(KvEntity(KV_FACTS, BrainCodec.encodeFacts(migrated)))
+                d.kvRemove(KV_LEGACY_MEMORIES)
+            }
+        }
+        return migrated
+    }
+
+    fun saveFacts(facts: List<MemoryFact>) = kvPut(KV_FACTS, BrainCodec.encodeFacts(facts))
+
+    fun loadConversation(): List<ChatMessage> = BrainCodec.parseConversation(kvGet(KV_CONVERSATION))
+
+    fun saveConversation(messages: List<ChatMessage>) =
+        kvPut(KV_CONVERSATION, BrainCodec.encodeConversation(messages.takeLast(BrainCodec.MAX_STORED_MESSAGES)))
+
+    fun clearConversation() = write { d -> d.kvRemove(KV_CONVERSATION) }
+
+    fun loadAgenda(): List<AgendaItem> = BrainCodec.parseAgenda(kvGet(KV_AGENDA))
+
+    fun saveAgenda(items: List<AgendaItem>) = kvPut(KV_AGENDA, BrainCodec.encodeAgenda(items))
+
     fun close() {
         if (database.isOpen) database.close()
+    }
+
+    private fun importLegacyPrefsOnce() {
+        if (dao.kvGet(KEY_LEGACY_PREFS_IMPORTED) != null) return
+        val brain = appContext.getSharedPreferences(PREFS_BRAIN, Context.MODE_PRIVATE)
+        val memory = appContext.getSharedPreferences(PREFS_MEMORY, Context.MODE_PRIVATE)
+        runCatching {
+            database.runInTransaction {
+                copyLegacyPreference(brain, "facts_json", KV_FACTS)
+                copyLegacyPreference(brain, "conversation_json", KV_CONVERSATION)
+                copyLegacyPreference(memory, "agenda_json", KV_AGENDA)
+                copyLegacyPreference(memory, "memories_json", KV_LEGACY_MEMORIES)
+                dao.kvPut(KvEntity(KEY_LEGACY_PREFS_IMPORTED, "1"))
+            }
+            brain.edit().clear().apply()
+            memory.edit().clear().apply()
+            LooiLog.i("LooiDb", "Preferências legadas de memória/conversa migradas para o Room")
+        }.onFailure { error ->
+            LooiLog.e("LooiDb", "Falha ao migrar preferências legadas", error)
+        }
+    }
+
+    private fun copyLegacyPreference(
+        prefs: android.content.SharedPreferences,
+        sourceKey: String,
+        targetKey: String
+    ) {
+        val raw = prefs.getString(sourceKey, null)
+        if (!raw.isNullOrBlank() && dao.kvGet(targetKey) == null) {
+            dao.kvPut(KvEntity(targetKey, raw))
+        }
     }
 
     private fun importLegacyOnce() {
@@ -316,6 +379,8 @@ class LooiDb(context: Context) {
                     dao.kvPut(KvEntity(KEY_LEGACY_IMPORTED, "1"))
                 }
             }
+        }.onFailure { error ->
+            LooiLog.e("LooiDb", "Falha ao importar banco legado looi_v3.db", error)
         }
     }
 
@@ -348,6 +413,13 @@ class LooiDb(context: Context) {
     } catch (_: Exception) { emptyList() }
 
     companion object {
+        private const val PREFS_BRAIN = "looi_brain"
+        private const val PREFS_MEMORY = "looi_memory"
+        private const val KV_FACTS = "facts_json"
+        private const val KV_CONVERSATION = "conversation_json"
+        private const val KV_AGENDA = "agenda_json"
+        private const val KV_LEGACY_MEMORIES = "legacy_memories_json"
         private const val KEY_LEGACY_IMPORTED = "legacy_v3_imported"
+        private const val KEY_LEGACY_PREFS_IMPORTED = "legacy_prefs_imported_v1"
     }
 }

@@ -4,8 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -67,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -84,11 +84,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.looi.app.mic.MicCoordinator
 import com.looi.app.model.LooiBehavior
 import com.looi.app.model.LooiMood
 import com.looi.app.robot.RobotStage
 import com.looi.app.robot.SpeechBubble
-import com.looi.app.viewmodel.ChatMessage
+import com.looi.app.model.ChatMessage
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val chatSuggestions = listOf(
     "Conte uma piada",
@@ -109,8 +112,10 @@ fun ChatDialog(
     thinking: Boolean,
     voiceNotice: String? = null,
     speaking: Boolean = false,
+    preparingSpeech: Boolean = false,
     autoListenKey: Long = 0L,
     continuousConversation: Boolean = false,
+    bargeIn: Boolean = true,
     onListeningChange: (Boolean) -> Unit = {},
     onSend: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -119,6 +124,7 @@ fun ChatDialog(
     onRobotDoubleTap: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var input by rememberSaveable { mutableStateOf("") }
     var listening by remember { mutableStateOf(false) }
     var partial by remember { mutableStateOf("") }
@@ -170,6 +176,10 @@ fun ChatDialog(
     }
 
     fun beginListening() {
+        if ((speaking || preparingSpeech) && !bargeIn) {
+            voiceHint = "Deixe o LOOI terminar de falar."
+            return
+        }
         val r = recognizer
         if (r == null) {
             Toast.makeText(
@@ -185,8 +195,18 @@ fun ChatDialog(
         partial = ""
         listening = true
         onListeningChange(true)
-        Handler(Looper.getMainLooper()).postDelayed({
-            if (gen != listenGeneration || !listening) return@postDelayed
+        scope.launch {
+            val deadline = SystemClock.uptimeMillis() + 900L
+            while (MicCoordinator.wakeMicHeld && SystemClock.uptimeMillis() < deadline) {
+                delay(20L)
+            }
+            if (gen != listenGeneration || !listening) return@launch
+            if (MicCoordinator.wakeMicHeld) {
+                listening = false
+                partial = ""
+                voiceHint = "Microfone ainda ocupado. Tente de novo em instantes."
+                return@launch
+            }
             try {
                 r.cancel()
             } catch (_: Exception) {
@@ -199,7 +219,7 @@ fun ChatDialog(
                     voiceHint = "Não consegui abrir o microfone."
                 }
             }
-        }, 220L)
+        }
     }
 
     fun stopListening() {
@@ -261,13 +281,13 @@ fun ChatDialog(
         }
     }
 
-    LaunchedEffect(messages.size, thinking, speaking) {
-        if (pendingVoiceReply && !thinking && !speaking) {
+    LaunchedEffect(messages.size, thinking, speaking, preparingSpeech) {
+        if (pendingVoiceReply && !thinking && !speaking && !preparingSpeech) {
             val last = messages.lastOrNull()
             if (last != null && !last.fromUser) {
                 pendingVoiceReply = false
                 if (continuousConversation) {
-                    kotlinx.coroutines.delay(800)
+                    delay(350L)
                     if (!listening) {
                         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                             PackageManager.PERMISSION_GRANTED

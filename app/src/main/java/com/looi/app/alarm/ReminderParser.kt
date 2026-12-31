@@ -49,6 +49,7 @@ object ReminderParser {
         if (dm != null) {
             val day = dm.groupValues[1].toIntOrNull() ?: return null
             val month = dm.groupValues[2].toIntOrNull()?.minus(1) ?: return null
+            if (day !in 1..31 || month !in 0..11) return null
             var year = dm.groupValues[3].toIntOrNull() ?: now.get(Calendar.YEAR)
             if (year in 0..99) year += 2000
             val c = Calendar.getInstance(zone).apply {
@@ -57,7 +58,11 @@ object ReminderParser {
                 set(Calendar.HOUR_OF_DAY, time?.first ?: 9); set(Calendar.MINUTE, time?.second ?: 0)
                 set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
             }
-            if (dm.groupValues[3].isBlank() && c.timeInMillis < nowMillis - 60_000L) c.add(Calendar.YEAR, 1)
+            if (c.get(Calendar.YEAR) != year || c.get(Calendar.MONTH) != month || c.get(Calendar.DAY_OF_MONTH) != day) return null
+            if (dm.groupValues[3].isBlank() && c.timeInMillis < nowMillis - 60_000L) {
+                c.add(Calendar.YEAR, 1)
+                if (c.get(Calendar.MONTH) != month || c.get(Calendar.DAY_OF_MONTH) != day) return null
+            }
             return c.timeInMillis
         }
 
@@ -92,13 +97,20 @@ object ReminderParser {
         return ParsedReminder(title.take(140), whenAt)
     }
 
-    fun nextDailyOccurrence(triggerAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): Long {
-        var t = triggerAtMillis
-        if (t > nowMillis) return t
-        val step = 86_400_000L
-        val diff = nowMillis - t
-        val add = (diff / step + 1) * step
-        return t + add
+    fun nextDailyOccurrence(
+        triggerAtMillis: Long,
+        nowMillis: Long = System.currentTimeMillis(),
+        zone: TimeZone = TimeZone.getDefault()
+    ): Long {
+        if (triggerAtMillis > nowMillis) return triggerAtMillis
+        val c = Calendar.getInstance(zone).apply { timeInMillis = triggerAtMillis }
+        val estimatedDays = ((nowMillis - triggerAtMillis) / 86_400_000L)
+            .coerceIn(0L, 1_000_000L)
+            .toInt()
+        if (estimatedDays > 0) c.add(Calendar.DAY_OF_YEAR, estimatedDays)
+        var guard = 0
+        while (c.timeInMillis <= nowMillis && guard++ < 400) c.add(Calendar.DAY_OF_YEAR, 1)
+        return c.timeInMillis
     }
 
     fun formatDate(millis: Long): String {
@@ -106,6 +118,6 @@ object ReminderParser {
         return String.format(Locale("pt", "BR"), "%02d/%02d %02d:%02d", c.get(Calendar.DAY_OF_MONTH), c.get(Calendar.MONTH) + 1, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE))
     }
 
-    fun nextTrigger(reminder: Reminder, now: Long = System.currentTimeMillis()): Long? =
-        if (reminder.completed) null else if (reminder.repeatDaily) nextDailyOccurrence(reminder.triggerAtMillis, now) else reminder.triggerAtMillis.takeIf { it > now }
+    fun nextTrigger(reminder: Reminder, now: Long = System.currentTimeMillis(), zone: TimeZone = TimeZone.getDefault()): Long? =
+        if (reminder.completed) null else if (reminder.repeatDaily) nextDailyOccurrence(reminder.triggerAtMillis, now, zone) else reminder.triggerAtMillis.takeIf { it > now }
 }

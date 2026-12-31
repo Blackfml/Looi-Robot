@@ -237,7 +237,12 @@ class PcBridgeClient(private val context: Context) {
                     val text = o.optString("text", "").trim()
                     if (text.isNotBlank()) _incomingChat.tryEmit(text)
                 }
-                "error" -> _error.value = o.optString("message", "Erro no PC Agent.")
+                "error" -> {
+                    val message = o.optString("message", "Erro no PC Agent.")
+                    val id = o.optString("requestId", "")
+                    if (id.isNotBlank()) pending.remove(id)?.complete(ScreenResult.Error(message))
+                    _error.value = message
+                }
             }
         } catch (e: Exception) {
             _error.value = "Mensagem inválida do PC: ${e.message}"

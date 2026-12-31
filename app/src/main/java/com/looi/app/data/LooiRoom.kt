@@ -173,6 +173,9 @@ interface LooiDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun kvPut(entry: KvEntity)
+
+    @Query("DELETE FROM kv WHERE key = :key")
+    fun kvRemove(key: String)
 }
 
 @Database(

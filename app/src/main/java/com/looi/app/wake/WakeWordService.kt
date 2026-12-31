@@ -23,16 +23,25 @@ import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.looi.app.mic.MicCoordinator
+import com.looi.app.mic.MicState
+import com.looi.app.util.LooiLog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.File
-import java.io.FileOutputStream
-import java.text.Normalizer
 
 class WakeWordService : Service() {
 
     private val main = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var stateJob: Job? = null
     private var recognizer: SpeechRecognizer? = null
     private var running = false
     private var recognizing = false
@@ -41,12 +50,19 @@ class WakeWordService : Service() {
 
     @Volatile private var offlineActive = false
     @Volatile private var offlineThread: Thread? = null
-    @Volatile private var yieldMicUntil = 0L
+    @Volatile private var wakePausedUntil = 0L
+    @Volatile private var wakeMicHeld = false
     private var voskModel: Model? = null
     private var voskRecognizer: Recognizer? = null
     private var audioRecord: AudioRecord? = null
 
     private val restartRunnable = Runnable { startRecognitionIfReady() }
+    private val wakeCooldownRunnable = Runnable {
+        if (running && MicCoordinator.state.value == MicState.WAKE && !wakeMicHeld) {
+            markWakeMicHeld(true)
+            resumeAfterYield()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -70,11 +86,14 @@ class WakeWordService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            LooiLog.e("Wake", "Falha ao iniciar serviço em primeiro plano", error)
             stopSelf()
             return START_NOT_STICKY
         }
         running = true
+        LooiLog.i("Wake", "Serviço de palavra-chave iniciado")
+        observeMicState()
         main.post { startOfflineOrFallback() }
         return START_STICKY
     }
@@ -96,160 +115,176 @@ class WakeWordService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("LOOI está ouvindo")
-            .setContentText("Diga “LOOI” para me chamar")
+            .setContentText("Diga “LOOI” e fale comigo sem abrir o chat")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setSilent(true)
             .build()
     }
 
-    private fun modelDir(): File {
-        val a = File(filesDir, "vosk-model")
-        if (File(a, "am/final.mdl").exists() || File(a, "final.mdl").exists()) return a
-        val b = File(filesDir, "vosk-model-small-pt-0.3")
-        if (File(b, "am/final.mdl").exists() || File(b, "final.mdl").exists()) return b
-        return a
-    }
-
-    private fun copyAssetDir(assetPath: String, targetDir: File): Boolean {
-        return try {
-            val children = assets.list(assetPath) ?: return false
-            if (children.isEmpty()) return false
-            targetDir.mkdirs()
-            var ok = false
-            children.forEach { child ->
-                val full = "$assetPath/$child"
-                val nested = assets.list(full)
-                if (!nested.isNullOrEmpty()) {
-                    ok = copyAssetDir(full, File(targetDir, child)) || ok
-                } else {
-                    ok = copyAssetFile(full, File(targetDir, child)) || ok
+    private fun observeMicState() {
+        stateJob?.cancel()
+        stateJob = serviceScope.launch {
+            MicCoordinator.state.collect { state ->
+                if (!running) return@collect
+                if (state == MicState.WAKE) {
+                    if (!wakeMicHeld) {
+                        markWakeMicHeld(true)
+                        resumeAfterYield()
+                    }
+                } else if (wakeMicHeld) {
+                    releaseMicForYield()
+                    markWakeMicHeld(false)
                 }
             }
-            ok
-        } catch (_: Exception) {
-            false
         }
     }
 
-    private fun copyAssetFile(assetPath: String, out: File): Boolean = try {
-        out.parentFile?.mkdirs()
-        assets.open(assetPath).use { input -> FileOutputStream(out).use { output -> input.copyTo(output) } }
-        true
-    } catch (_: Exception) {
-        false
+    private fun markWakeMicHeld(held: Boolean) {
+        wakeMicHeld = held
+        MicCoordinator.setWakeMicHeld(held)
     }
+
+    private fun shouldHoldWakeMic(): Boolean =
+        running && wakeMicHeld && MicCoordinator.state.value == MicState.WAKE &&
+            System.currentTimeMillis() >= wakePausedUntil
 
     private fun startOfflineOrFallback() {
         if (!running) return
         val active = offlineThread
         if (active != null && active.isAlive) return
-        val hasAssets = try { !assets.list("vosk-model").isNullOrEmpty() || !assets.list("vosk-model-small-pt-0.3").isNullOrEmpty() } catch (_: Exception) { false }
-        if (modelDir().let { File(it, "am/final.mdl").exists() || File(it, "final.mdl").exists() } || hasAssets) {
+        val hasModel = WakeModelFiles.installedDir(filesDir) != null || WakeModelFiles.assetSource(assets) != null
+        if (hasModel) {
+            LooiLog.i("Wake", "Modelo offline disponível; usando Vosk")
+            offlineActive = true
             val t = Thread({ runOfflineRecognizer() }, "looi-vosk-wake")
             offlineThread = t
             t.start()
         } else {
+            LooiLog.w("Wake", "Modelo offline ausente; usando reconhecimento do sistema")
             startRecognitionIfReady()
         }
     }
 
+    private fun createAudioRecord(): AudioRecord? {
+        val minBuf = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val bufferSize = maxOf(minBuf.coerceAtLeast(4096), 8192)
+        val record = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            16000,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            bufferSize * 2
+        )
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            LooiLog.w("Wake", "AudioRecord não inicializou para a palavra-chave")
+            try { record.release() } catch (_: Exception) {}
+            return null
+        }
+        return record
+    }
+
     private fun runOfflineRecognizer() {
+        offlineActive = true
+        var fallback = false
         try {
-            var dir = modelDir()
-            val ready = File(dir, "am/final.mdl").exists() || File(dir, "final.mdl").exists()
-            if (!ready) {
-                val source = when {
-                    !assets.list("vosk-model").isNullOrEmpty() -> "vosk-model"
-                    !assets.list("vosk-model-small-pt-0.3").isNullOrEmpty() -> "vosk-model-small-pt-0.3"
-                    else -> null
-                }
-                if (source != null) {
-                    dir = File(filesDir, "vosk-model")
-                    dir.mkdirs()
-                    copyAssetDir(source, dir)
-                }
-            }
-            if (!running) return
-            if (!File(dir, "am/final.mdl").exists() && !File(dir, "final.mdl").exists()) {
-                main.post { if (running) startRecognitionIfReady() }
+            val dir: File = WakeModelFiles.install(assets, filesDir) ?: run {
+                fallback = true
                 return
             }
-            val model = Model(dir.absolutePath)
-            val rec = Recognizer(model, 16000f)
-            voskModel = model
-            voskRecognizer = rec
-            val minBuf = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            val bufferSize = maxOf(minBuf.coerceAtLeast(4096), 8192)
-            val record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                16000,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferSize * 2
-            )
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                try { record.release() } catch (_: Exception) {}
-                main.post { if (running) startRecognitionIfReady() }
-                return
-            }
-            audioRecord = record
-            offlineActive = true
-            record.startRecording()
-            val buf = ShortArray(2048)
+            var failures = 0
             while (running && !Thread.currentThread().isInterrupted) {
-                if (assistantBusy || System.currentTimeMillis() < yieldMicUntil) {
-                    stopRecording(record)
-                    while (running && !Thread.currentThread().isInterrupted &&
-                        (assistantBusy || System.currentTimeMillis() < yieldMicUntil)) {
-                        try { Thread.sleep(60) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+                var model: Model? = null
+                var rec: Recognizer? = null
+                var record: AudioRecord? = null
+                try {
+                    model = Model(dir.absolutePath)
+                    rec = Recognizer(model, 16000f, WakePhraseMatcher.WAKE_GRAMMAR)
+                    voskModel = model
+                    voskRecognizer = rec
+                    record = createAudioRecord() ?: throw IllegalStateException("AudioRecord não inicializou")
+                    audioRecord = record
+                    record.startRecording()
+                    val buf = ShortArray(2048)
+                    var readErrors = 0
+                    while (running && !Thread.currentThread().isInterrupted) {
+                        if (!shouldHoldWakeMic()) {
+                            stopRecording(record)
+                            while (running && !Thread.currentThread().isInterrupted && !shouldHoldWakeMic()) {
+                                try { Thread.sleep(60) } catch (_: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                    break
+                                }
+                            }
+                            if (!running || Thread.currentThread().isInterrupted) break
+                            try {
+                                record.startRecording()
+                            } catch (_: Exception) {
+                                break
+                            }
+                            readErrors = 0
+                            continue
+                        }
+                        val n = record.read(buf, 0, buf.size)
+                        if (n <= 0) {
+                            readErrors++
+                            if (readErrors >= 6) throw IllegalStateException("Falha de leitura do microfone")
+                            try { Thread.sleep((40L * readErrors).coerceAtMost(300)) } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                break
+                            }
+                            continue
+                        }
+                        readErrors = 0
+                        if (!shouldHoldWakeMic()) continue
+                        val complete = rec.acceptWaveForm(buf, n)
+                        val json = if (complete) rec.result else rec.partialResult
+                        val text = try { JSONObject(json).optString("text", "") } catch (_: Exception) { "" }
+                        if (text.isNotBlank()) handleCandidates(listOf(text))
                     }
+                    failures = 0
+                } catch (_: Throwable) {
                     if (!running || Thread.currentThread().isInterrupted) break
-                    Thread.sleep(120)
-                    try {
-                        record.startRecording()
-                    } catch (_: Exception) {
-                        break
-                    }
-                    continue
+                    failures++
+                } finally {
+                    if (audioRecord === record) audioRecord = null
+                    try { record?.stop() } catch (_: Exception) {}
+                    try { record?.release() } catch (_: Exception) {}
+                    if (voskRecognizer === rec) voskRecognizer = null
+                    try { rec?.close() } catch (_: Exception) {}
+                    if (voskModel === model) voskModel = null
+                    try { model?.close() } catch (_: Exception) {}
                 }
-                val n = record.read(buf, 0, buf.size)
-                if (n <= 0) {
-                    try { Thread.sleep(30) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
-                    continue
+                if (!running || Thread.currentThread().isInterrupted) break
+                if (failures >= 4) {
+                    LooiLog.w("Wake", "Vosk falhou 4 vezes; alternando para reconhecimento do sistema")
+                    fallback = true
+                    break
                 }
-                if (assistantBusy || System.currentTimeMillis() < yieldMicUntil) continue
-                val complete = rec.acceptWaveForm(buf, n)
-                val json = if (complete) rec.result else rec.partialResult
-                val text = try { JSONObject(json).optString("text", "") } catch (_: Exception) { "" }
-                if (text.isNotBlank()) handleCandidates(listOf(text))
+                try {
+                    Thread.sleep((500L * failures).coerceAtMost(3000))
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
             }
         } catch (_: Throwable) {
-            main.post { if (running) { offlineActive = false; startRecognitionIfReady() } }
+            fallback = true
         } finally {
             offlineActive = false
-            try { audioRecord?.stop() } catch (_: Exception) {}
-            try { audioRecord?.release() } catch (_: Exception) {}
-            audioRecord = null
-            try { voskRecognizer?.close() } catch (_: Exception) {}
-            voskRecognizer = null
-            try { voskModel?.close() } catch (_: Exception) {}
-            voskModel = null
+            main.post { if (running && fallback) startRecognitionIfReady() }
         }
     }
 
     private fun startRecognitionIfReady() {
         if (!running || offlineActive) return
-        if (assistantBusy) {
-            main.removeCallbacks(restartRunnable)
-            main.postDelayed(restartRunnable, 700)
-            return
-        }
+        if (!shouldHoldWakeMic()) return
         val now = System.currentTimeMillis()
-        if (now - lastRestartAt < 500L) return
+        if (now - lastRestartAt < 400L) return
         lastRestartAt = now
         if (recognizing) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            LooiLog.w("Wake", "Reconhecimento do sistema indisponível; tentando de novo")
             scheduleRestart(2500)
             return
         }
@@ -272,7 +307,7 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun scheduleRestart(delayMs: Long = 500) {
+    private fun scheduleRestart(delayMs: Long = 400) {
         if (offlineActive) return
         main.removeCallbacks(restartRunnable)
         main.postDelayed(restartRunnable, delayMs)
@@ -285,50 +320,41 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun releaseMicForAssistant() {
-        yieldMicUntil = System.currentTimeMillis() + 600L
+    private fun releaseMicForYield() {
         try { audioRecord?.let { stopRecording(it) } } catch (_: Exception) {}
         try {
-            if (recognizing) {
-                recognizer?.cancel()
-            }
+            if (recognizing) recognizer?.cancel()
         } catch (_: Exception) {}
         recognizing = false
         main.removeCallbacks(restartRunnable)
     }
 
-    private fun resumeAfterAssistant() {
+    private fun resumeAfterYield() {
         if (!running) return
         if (offlineActive) return
+        if (!shouldHoldWakeMic()) return
         main.removeCallbacks(restartRunnable)
-        main.postDelayed(restartRunnable, 260)
+        main.postDelayed(restartRunnable, 80L)
     }
 
     private fun handleCandidates(texts: List<String>) {
-        if (assistantBusy) return
         val now = System.currentTimeMillis()
-        if (now - lastWakeAt < 2200L) return
-        val hit = texts.any { containsWake(it) }
+        if (!shouldHoldWakeMic() || now - lastWakeAt < 2200L) return
+        val hit = texts.any { WakePhraseMatcher.matches(it) }
         if (hit) {
+            LooiLog.i("Wake", "Palavra-chave detectada")
             lastWakeAt = now
-            yieldMicUntil = now + 1600L
+            wakePausedUntil = now + 1600L
             try { audioRecord?.let { stopRecording(it) } } catch (_: Exception) {}
             try { recognizer?.cancel() } catch (_: Exception) {}
             recognizing = false
+            main.removeCallbacks(restartRunnable)
+            markWakeMicHeld(false)
             val intent = Intent(ACTION_WAKE).setPackage(packageName).putExtra(EXTRA_WAKE_TEXT, texts.firstOrNull().orEmpty())
             sendBroadcast(intent)
-            scheduleRestart(1600)
+            main.removeCallbacks(wakeCooldownRunnable)
+            main.postDelayed(wakeCooldownRunnable, 1600)
         }
-    }
-
-    private fun containsWake(raw: String): Boolean {
-        val norm = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
-            .replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
-        if (norm.isEmpty()) return false
-        val tokens = norm.split(" ")
-        if (tokens.any { it == "looi" || it == "lui" || it == "luoi" || it == "looy" }) return true
-        return norm.contains("ei looi") || norm.contains("oi looi") || norm.contains("ei lui") || norm.contains("oi lui") ||
-            norm.contains("ei robo") || norm.contains("oi robo") || norm.contains("looi robô")
     }
 
     private val listener = object : RecognitionListener {
@@ -345,13 +371,14 @@ class WakeWordService : Service() {
             recognizing = false
             val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             if (!list.isNullOrEmpty()) handleCandidates(list)
-            scheduleRestart(400)
+            if (shouldHoldWakeMic()) scheduleRestart(400)
         }
         override fun onError(error: Int) {
             recognizing = false
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 stopSelf(); return
             }
+            if (!shouldHoldWakeMic()) return
             val delay = when (error) {
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                     try { recognizer?.destroy() } catch (_: Exception) {}
@@ -372,12 +399,21 @@ class WakeWordService : Service() {
     }
 
     override fun onDestroy() {
+        LooiLog.i("Wake", "Serviço de palavra-chave encerrado")
         running = false
         if (instance === this) instance = null
+        stateJob?.cancel()
+        stateJob = null
+        serviceScope.cancel()
+        markWakeMicHeld(false)
+        main.removeCallbacks(restartRunnable)
+        main.removeCallbacks(wakeCooldownRunnable)
         main.removeCallbacksAndMessages(null)
         offlineThread?.interrupt()
         offlineThread = null
         try { audioRecord?.stop() } catch (_: Exception) {}
+        try { audioRecord?.release() } catch (_: Exception) {}
+        audioRecord = null
         try { recognizer?.cancel() } catch (_: Exception) {}
         try { recognizer?.destroy() } catch (_: Exception) {}
         recognizer = null
@@ -397,17 +433,7 @@ class WakeWordService : Service() {
         private const val NOTIFICATION_ID = 9950
 
         @Volatile
-        var assistantBusy: Boolean = false
-            private set
-
-        @Volatile
         private var instance: WakeWordService? = null
-
-        fun setAssistantBusy(busy: Boolean) {
-            if (assistantBusy == busy) return
-            assistantBusy = busy
-            if (busy) instance?.releaseMicForAssistant() else instance?.resumeAfterAssistant()
-        }
 
         fun start(context: Context) {
             try {

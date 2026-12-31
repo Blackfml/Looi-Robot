@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.looi.app.model.AgendaItem
 import com.looi.app.model.FactCategory
 import com.looi.app.model.MemoryFact
-import com.looi.app.viewmodel.ChatMessage
+import com.looi.app.model.ChatMessage
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

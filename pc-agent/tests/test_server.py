@@ -131,6 +131,22 @@ def test_paused_never_captures(tmp_path, monkeypatch):
     assert calls == []
 
 
+def test_capture_failure_returns_request_id(tmp_path, monkeypatch):
+    server, _ = build_server(tmp_path, monkeypatch)
+
+    def fail_capture(monitor_id=1, max_width=1024, quality=65, focus_rect=None):
+        raise RuntimeError("monitor indisponível")
+
+    monkeypatch.setattr(srvmod, "capture_frame", fail_capture)
+    req = {"type": "request_screen", "requestId": "r5", "monitorId": 1}
+    ws = FakeWS([json.dumps({"type": "auth", "token": "token-seguro-123"}), json.dumps(req)])
+    run_client(server, ws)
+    errors = [m for m in ws.sent if m.get("type") == "error"]
+    assert errors and errors[0]["requestId"] == "r5"
+    assert "Falha ao capturar tela" in errors[0]["message"]
+    assert all(m.get("type") != "screen_frame" for m in ws.sent)
+
+
 def test_set_paused_and_invalid_media_action(tmp_path, monkeypatch):
     server, _ = build_server(tmp_path, monkeypatch)
     incoming = [

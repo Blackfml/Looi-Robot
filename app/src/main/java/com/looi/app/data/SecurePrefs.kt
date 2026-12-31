@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.looi.app.util.LooiLog
 
 object SecurePrefs {
     private const val LEGACY_MARKER = "__legacy_prefs_migrated_v3"
@@ -51,7 +52,8 @@ object SecurePrefs {
             }
             editor.putBoolean(LEGACY_MARKER, true).apply()
             legacy.edit().clear().apply()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            LooiLog.e("SecurePrefs", "Falha ao migrar preferências legadas", error)
         }
     }
 }

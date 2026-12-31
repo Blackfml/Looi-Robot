@@ -1,6 +1,5 @@
 package com.looi.app.ui
 
-import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
@@ -59,6 +58,7 @@ fun CompanionSettingsScreen(vm: LooiViewModel, modifier: Modifier = Modifier) {
     val skillsNotice by vm.skillsNotice.collectAsStateWithLifecycle()
     val wakeNotice by vm.wakeNotice.collectAsStateWithLifecycle()
     val alarmStatus by vm.alarmStatus.collectAsStateWithLifecycle()
+    val muted by vm.muted.collectAsStateWithLifecycle()
     val faceModel by vm.cameraController.faceModelLoaded.collectAsStateWithLifecycle()
     val gestureModel by vm.cameraController.gestureModelLoaded.collectAsStateWithLifecycle()
     val objectModel by vm.cameraController.objectModelLoaded.collectAsStateWithLifecycle()
@@ -67,30 +67,11 @@ fun CompanionSettingsScreen(vm: LooiViewModel, modifier: Modifier = Modifier) {
 
     var keyDraft by rememberSaveable(settings.apiKey) { mutableStateOf(settings.apiKey) }
     var showKey by rememberSaveable { mutableStateOf(false) }
-    var nameDraft by rememberSaveable(settings.userName) { mutableStateOf(settings.userName) }
-    var looiNameDraft by rememberSaveable(settings.looiName) { mutableStateOf(settings.looiName) }
-    var cityDraft by rememberSaveable(settings.city) { mutableStateOf(settings.city) }
-    var birthdayDraft by rememberSaveable(settings.birthday) { mutableStateOf(settings.birthday) }
-    var bedtimeDraft by rememberSaveable(settings.bedtime) { mutableStateOf(settings.bedtime) }
     var briefingTimeDraft by rememberSaveable(settings.briefingTime) { mutableStateOf(settings.briefingTime) }
-    var backstoryDraft by rememberSaveable(settings.backstory) { mutableStateOf(settings.backstory) }
     var skillsOn by rememberSaveable(settings.remoteSkillsEnabled) { mutableStateOf(settings.remoteSkillsEnabled) }
     var skillsUrlDraft by rememberSaveable(settings.skillsUrl) { mutableStateOf(settings.skillsUrl) }
-    var profileMsg by remember { mutableStateOf<String?>(null) }
     var briefingMsg by remember { mutableStateOf<String?>(null) }
     var backupMsg by remember { mutableStateOf<String?>(null) }
-    var cityMsg by remember { mutableStateOf<String?>(null) }
-
-    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            vm.detectCityFromLocation { msg ->
-                cityMsg = msg
-                cityDraft = vm.settings.value.city
-            }
-        } else {
-            cityMsg = "Permissão de localização negada. Você pode digitar a cidade manualmente."
-        }
-    }
 
     val overlayLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (AndroidSettings.canDrawOverlays(context)) {
@@ -227,60 +208,20 @@ fun CompanionSettingsScreen(vm: LooiViewModel, modifier: Modifier = Modifier) {
             }
         }
 
-        V3SectionTitle("Perfil e personalidade", LooiColors.Pink)
+        V3SectionTitle("Modos rápidos", LooiColors.Amber)
         V3Card {
-            V3TextField(looiNameDraft, { looiNameDraft = it }, placeholder = "LOOI", label = "Nome do LOOI (personalizado)")
-            Spacer(Modifier.height(6.dp))
-            V3TextField(nameDraft, { nameDraft = it }, placeholder = "Seu nome", label = "Seu nome")
-            Spacer(Modifier.height(6.dp))
-            V3TextField(cityDraft, { cityDraft = it }, placeholder = "Ex.: São Paulo", label = "Cidade (clima e notícias locais)")
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                V3OutlinedButton("Usar minha localização", accent = LooiColors.Pink) {
-                    locationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-                }
-                cityMsg?.let { Text(it, color = LooiColors.TextMuted, fontSize = 11.sp, lineHeight = 15.sp) }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                V3TextField(birthdayDraft, { birthdayDraft = it }, modifier = Modifier.weight(1f), placeholder = "DD/MM", label = "Aniversário")
-                V3TextField(bedtimeDraft, { bedtimeDraft = it }, modifier = Modifier.weight(1f), placeholder = "22:30", label = "Hora de dormir")
-            }
-            Spacer(Modifier.height(6.dp))
-            V3TextField(backstoryDraft, { backstoryDraft = it }, placeholder = "Conte a história do seu LOOI: de onde veio, o que ama, como fala...", label = "Backstory", singleLine = false)
-            Spacer(Modifier.height(8.dp))
-            V3PrimaryButton("Salvar perfil", accent = LooiColors.Pink) {
-                vm.setLooiName(looiNameDraft.trim())
-                vm.setUserName(nameDraft.trim())
-                vm.setCity(cityDraft.trim())
-                vm.updatePersona(backstory = backstoryDraft)
-                val birthOk = vm.setBirthday(birthdayDraft.trim())
-                val bedOk = vm.setBedtime(bedtimeDraft.trim())
-                profileMsg = when {
-                    !birthOk -> "Aniversário inválido. Use DD/MM, ex.: 25/12."
-                    !bedOk -> "Hora de dormir inválida. Use HH:mm, ex.: 22:30."
-                    else -> "Perfil salvo! ${vm.settings.value.looiName} já está usando essas informações."
-                }
-            }
-            V3BipolarSlider("Doçura", "Sarcasmo", settings.sarcasm - settings.affection, LooiColors.Pink) { v ->
-                vm.updatePersona(affection = ((1f - v) / 2f).coerceIn(0f, 1f), sarcasm = ((1f + v) / 2f).coerceIn(0f, 1f))
-            }
-            V3BipolarSlider("Calma", "Energia", settings.energy * 2f - 1f, LooiColors.Pink) { v ->
-                vm.updatePersona(energy = ((v + 1f) / 2f).coerceIn(0f, 1f))
-            }
-            V3BipolarSlider("Reservado", "Tagarela", settings.talkativeness * 2f - 1f, LooiColors.Pink) { v ->
-                vm.updatePersona(talkativeness = ((v + 1f) / 2f).coerceIn(0f, 1f))
-            }
-            profileMsg?.let {
-                Spacer(Modifier.height(6.dp))
-                Text(it, color = LooiColors.Cyan, fontSize = 12.sp, lineHeight = 17.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                V3Chip("Mudo", selected = muted, accent = LooiColors.Orange) { vm.toggleMute() }
+                V3Chip("Noturno", selected = settings.nightMode, accent = LooiColors.Amber) { vm.setNightMode(!settings.nightMode) }
+                V3Chip("Discreto", selected = settings.discreetMode, accent = LooiColors.Amber) { vm.setDiscreetMode(!settings.discreetMode) }
+                V3Chip("Vídeo ao vivo", selected = settings.liveVideo, accent = LooiColors.Pink) { vm.setLiveVideo(!settings.liveVideo) }
             }
         }
 
         V3SectionTitle("Conversa, voz e tela", LooiColors.Cyan)
         V3Card {
-            V3SwitchRow("Conversa contínua", "Depois que o LOOI responde, o microfone reabre para você continuar falando", checked = settings.continuousConversation, onCheckedChange = vm::setContinuousConversation)
-            V3SwitchRow("Interromper falando (barge-in)", "Falar por cima do LOOI para ele parar e te ouvir", checked = settings.bargeIn, onCheckedChange = vm::setBargeIn)
+            V3SwitchRow("Conversa contínua", "Depois que o LOOI responde, a escuta fica aberta por cerca de 8 segundos para você continuar falando", checked = settings.continuousConversation, onCheckedChange = vm::setContinuousConversation)
+            V3SwitchRow("Interromper fala (barge-in)", "Permite interromper a fala do LOOI pelo botão de voz e falar em seguida", checked = settings.bargeIn, onCheckedChange = vm::setBargeIn)
             V3SwitchRow("Efeitos sonoros do robô", "Bips e sons fofos nas interações", checked = settings.soundEffects, onCheckedChange = vm::setSoundEffects)
             V3SwitchRow("Iniciativa própria", "Pensamentos espontâneos quando há alguém por perto", checked = settings.proactivity, onCheckedChange = vm::setProactivity)
             V3SwitchRow("Manter tela ligada", checked = settings.keepScreenOn, onCheckedChange = vm::setKeepScreenOn)
@@ -321,7 +262,7 @@ fun CompanionSettingsScreen(vm: LooiViewModel, modifier: Modifier = Modifier) {
             }
             Text("Modelos opcionais em assets/: mobilefacenet.tflite, hand_landmarker.task, efficientdet_lite0.tflite. Sem eles, o LOOI usa o detector/OCR nativos do ML Kit sem fingir funções ausentes.", color = LooiColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 6.dp))
             Spacer(Modifier.height(4.dp))
-            V3SwitchRow("Palavra-chave \"LOOI\"", "Escuta local em primeiro plano quando você fala LOOI", checked = settings.wakeWordEnabled, onCheckedChange = vm::setWakeWordEnabled)
+            V3SwitchRow("Palavra-chave \"LOOI\"", "Escuta local contínua: diga \"LOOI\" e fale para eu responder por voz sem abrir o chat", checked = settings.wakeWordEnabled, onCheckedChange = vm::setWakeWordEnabled)
             wakeNotice?.let {
                 Spacer(Modifier.height(4.dp))
                 Text(it, color = LooiColors.Amber, fontSize = 11.sp, lineHeight = 16.sp)

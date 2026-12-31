@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -41,10 +42,16 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
-internal fun QrScannerDialog(onResult: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun QrScannerDialog(
+    onResult: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onScannerActive: (Boolean) -> Unit = {}
+) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val scanned = remember { AtomicBoolean(false) }
+    val currentOnResult = rememberUpdatedState(onResult)
+    val currentOnScannerActive = rememberUpdatedState(onScannerActive)
     val previewView = remember {
         PreviewView(context).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
@@ -53,22 +60,30 @@ internal fun QrScannerDialog(onResult: (String) -> Unit, onDismiss: () -> Unit) 
     }
     BackHandler { onDismiss() }
     DisposableEffect(owner) {
+        var disposed = false
         var provider: ProcessCameraProvider? = null
         var executor: ExecutorService? = null
         var scanner: com.google.mlkit.vision.barcode.BarcodeScanner? = null
+        var previewUseCase: Preview? = null
+        var analysisUseCase: ImageAnalysis? = null
+        currentOnScannerActive.value(true)
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
+            if (disposed) return@addListener
             try {
                 val prov = future.get()
+                if (disposed) return@addListener
                 provider = prov
                 val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+                previewUseCase = preview
                 val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
+                analysisUseCase = analysis
                 val exec = Executors.newSingleThreadExecutor()
                 executor = exec
                 val bc = BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
                 scanner = bc
                 analysis.setAnalyzer(exec) { proxy ->
-                    if (scanned.get()) {
+                    if (disposed || scanned.get()) {
                         proxy.close()
                         return@setAnalyzer
                     }
@@ -79,22 +94,36 @@ internal fun QrScannerDialog(onResult: (String) -> Unit, onDismiss: () -> Unit) 
                     }
                     val img = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
                     bc.process(img).addOnSuccessListener { bars ->
+                        if (disposed || scanned.get()) return@addOnSuccessListener
                         val raw = bars.firstOrNull()?.rawValue
                         if (!raw.isNullOrBlank() && scanned.compareAndSet(false, true)) {
-                            ContextCompat.getMainExecutor(context).execute { onResult(raw) }
+                            ContextCompat.getMainExecutor(context).execute {
+                                if (!disposed) currentOnResult.value(raw)
+                            }
                         }
                     }.addOnCompleteListener { proxy.close() }
                 }
                 prov.unbindAll()
                 prov.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
             } catch (_: Exception) {
+                try { scanner?.close() } catch (_: Exception) {}
+                try { executor?.shutdown() } catch (_: Exception) {}
+                scanner = null
+                executor = null
             }
         }, ContextCompat.getMainExecutor(context))
         onDispose {
+            disposed = true
             scanned.set(true)
-            try { provider?.unbindAll() } catch (_: Exception) {}
+            val prov = provider
+            val preview = previewUseCase
+            val analysis = analysisUseCase
+            try {
+                if (prov != null && preview != null && analysis != null) prov.unbind(preview, analysis)
+            } catch (_: Exception) {}
             try { executor?.shutdown() } catch (_: Exception) {}
             try { scanner?.close() } catch (_: Exception) {}
+            currentOnScannerActive.value(false)
         }
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {

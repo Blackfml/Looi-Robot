@@ -67,7 +67,7 @@ PC → cliente:
 - `{"type":"screen_frame","requestId":"uuid","data":"<base64 JPEG>","width":1024,"height":576,"changed":true}`
 - `{"type":"screen_blocked","requestId":"uuid","reason":"janela_privada"|"pausado"}`
 - `{"type":"pc_watch","monitorId":1,"changed":true,"diffBits":12,"hash":"...","width":...,"height":...,"data":"<base64 JPEG>","at":...}` (quadro só quando o dHash muda; o app pode ignorar se não usar o modo)
-- `{"type":"ack","for":"...","ok":true}` / `{"type":"error","message":"..."}`
+- `{"type":"ack","for":"...","ok":true}` / `{"type":"error","message":"..."}` (falhas de `request_screen` incluem `"requestId"` para o app encerrar a espera na hora)
 
 ## Testes
 

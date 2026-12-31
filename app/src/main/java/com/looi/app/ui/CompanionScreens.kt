@@ -100,6 +100,7 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -713,6 +714,7 @@ fun AgendaV3Screen(vm: LooiViewModel, modifier: Modifier = Modifier) {
     val reminders by vm.reminders.collectAsStateWithLifecycle()
     val agenda by vm.agenda.collectAsStateWithLifecycle()
     val alarmStatus by vm.alarmStatus.collectAsStateWithLifecycle()
+    val standbyClock by vm.standbyClock.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var title by rememberSaveable { mutableStateOf("") }
@@ -720,9 +722,36 @@ fun AgendaV3Screen(vm: LooiViewModel, modifier: Modifier = Modifier) {
     var repeat by rememberSaveable { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var agendaText by rememberSaveable { mutableStateOf("") }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            now = System.currentTimeMillis()
+        }
+    }
+    val timeText = remember(now) { SimpleDateFormat("HH:mm", Locale("pt", "BR")).format(Date(now)) }
+    val dateText = remember(now) {
+        SimpleDateFormat("EEEE, d 'de' MMMM", Locale("pt", "BR")).format(Date(now))
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale("pt", "BR")) else it.toString() }
+    }
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
-        ScreenTitle("Agenda", "Lembretes falados e compromissos anotados", LooiColors.Amber)
+        ScreenTitle("Relógio", "Hora, lembretes falados e compromissos", LooiColors.Amber)
+        V3Card {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(timeText, color = LooiColors.Amber, fontSize = 40.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(dateText, color = LooiColors.TextSecondary, fontSize = 12.sp)
+                    if (standbyClock != null) {
+                        Text("Modo espera no rosto: $standbyClock", color = LooiColors.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    V3OutlinedButton("Clima agora", accent = LooiColors.Cyan) { vm.checkWeather() }
+                    V3OutlinedButton("Notícias", accent = LooiColors.Amber) { vm.checkNews() }
+                }
+            }
+        }
         V3Card {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 V3Chip(alarmStatus.ifBlank { "Alarmes" }, selected = alarmStatus.contains("exatos"), accent = if (alarmStatus.contains("exatos")) LooiColors.Cyan else LooiColors.Amber)
@@ -858,7 +887,8 @@ fun PcV3Screen(vm: LooiViewModel, modifier: Modifier = Modifier) {
                 showScanner = false
                 pairMessage = err ?: "QR lido! Conectando ao PC..."
             },
-            onDismiss = { showScanner = false }
+            onDismiss = { showScanner = false },
+            onScannerActive = { active -> vm.cameraController.setScannerActive(active) }
         )
     }
 

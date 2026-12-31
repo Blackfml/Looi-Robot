@@ -96,9 +96,14 @@ object ReminderScheduler {
 
     fun rescheduleAll(context: Context, reminders: List<Reminder>) {
         val now = System.currentTimeMillis()
-        reminders.filter { !it.completed }.forEach { r ->
-            val next = ReminderParser.nextTrigger(r, now) ?: return@forEach
-            schedule(context, if (r.repeatDaily) r.copy(triggerAtMillis = next) else r)
+        reminders.forEach { r ->
+            val next = ReminderParser.nextTrigger(r, now)
+            if (next == null) {
+                cancel(context, r.id)
+                cancelSnooze(context, r.id)
+            } else {
+                schedule(context, if (r.repeatDaily) r.copy(triggerAtMillis = next) else r)
+            }
         }
     }
 

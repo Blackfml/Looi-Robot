@@ -7,13 +7,15 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Bundle
 import android.os.SystemClock
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.looi.app.data.BrainStore
-import com.looi.app.data.MemoryStore
 import com.looi.app.data.SettingsStore
 import com.looi.app.data.TtsCache
 import com.looi.app.engine.AiAudio
@@ -25,7 +27,6 @@ import com.looi.app.engine.Personality
 import com.looi.app.engine.WeatherService
 import com.looi.app.engine.EmotionEngine
 import com.looi.app.engine.EmotionState
-import com.looi.app.engine.GeminiLiveClient
 import com.looi.app.engine.NewsItem
 import com.looi.app.engine.NewsRepository
 import com.looi.app.engine.ObjectPerceptionEngine
@@ -44,6 +45,7 @@ import com.looi.app.alarm.ReminderParser
 import com.looi.app.alarm.ReminderScheduler
 import com.looi.app.alarm.WellnessScheduler
 import com.looi.app.alerts.LooiNotificationListener
+import com.looi.app.data.BrainCodec
 import com.looi.app.data.LooiDb
 import com.looi.app.data.PcPairingStore
 import com.looi.app.model.DreamNote
@@ -66,7 +68,12 @@ import com.looi.app.robot.RobotSoundSynth
 import com.looi.app.robot.Sfx
 import com.looi.app.vision.CameraController
 import com.looi.app.vision.FaceSignal
+import com.looi.app.mic.MicCoordinator
+import com.looi.app.wake.WakeConversationStage
+import com.looi.app.wake.WakeConversationState
+import com.looi.app.wake.WakePhraseMatcher
 import com.looi.app.wake.WakeWordService
+import com.looi.app.util.LooiLog
 import androidx.compose.ui.geometry.Offset
 import android.Manifest
 import android.content.BroadcastReceiver
@@ -92,6 +99,7 @@ import java.util.Date
 import kotlin.coroutines.resume
 import kotlin.math.sqrt
 import com.looi.app.model.AgendaItem
+import com.looi.app.model.ChatMessage
 import com.looi.app.model.EconomyMode
 import com.looi.app.model.FactCategory
 import com.looi.app.model.FactDraft
@@ -122,19 +130,12 @@ import kotlin.math.max
 import kotlin.math.sin
 import kotlin.random.Random
 
-data class ChatMessage(
-    val id: Long,
-    val fromUser: Boolean,
-    val text: String,
-    val ts: Long = 0L
-)
-
 data class KeyTestResult(val ok: Boolean, val message: String)
 
 class LooiViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val store = MemoryStore(application)
-    private val brainStore = BrainStore(application)
+    private val app = getApplication<Application>()
+    private val db = LooiDb(application)
     private val settingsStore = SettingsStore(application)
     private val ttsCache = TtsCache(application)
     private val weatherService by lazy { WeatherService(getApplication()) }
@@ -159,7 +160,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     private val _phrase = MutableStateFlow("")
     val phrase: StateFlow<String> = _phrase.asStateFlow()
 
-    private val _agenda = MutableStateFlow(store.loadAgenda())
+    private val _agenda = MutableStateFlow(db.loadAgenda())
     val agenda: StateFlow<List<AgendaItem>> = _agenda.asStateFlow()
 
     private val _muted = MutableStateFlow(false)
@@ -168,10 +169,10 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     private val _speaking = MutableStateFlow(false)
     val speaking: StateFlow<Boolean> = _speaking.asStateFlow()
 
-    private val _facts = MutableStateFlow(brainStore.loadFacts())
+    private val _facts = MutableStateFlow(db.loadFacts())
     val facts: StateFlow<List<MemoryFact>> = _facts.asStateFlow()
 
-    private val _messages = MutableStateFlow(brainStore.loadConversation())
+    private val _messages = MutableStateFlow(db.loadConversation())
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
 
     private val _settings = MutableStateFlow(settingsStore.load())
@@ -218,9 +219,14 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     private var sfxJob: Job? = null
     private var charonConsecutiveFails = 0
     private var charonCooldownUntil = 0L
+    private var wakeState = WakeConversationState()
+    private var wakeRecognizer: SpeechRecognizer? = null
+    private var wakeRecognizerJob: Job? = null
+    private var wakeReplyJob: Job? = null
+    private var wakeTimeoutJob: Job? = null
+    private var wakeConversationId = 0L
+    private var wakeListenGeneration = 0
 
-    private val app = getApplication<Application>()
-    private val db = LooiDb(application)
     private val pcStore = PcPairingStore(application)
     private val skillsLoader = RemoteSkillsLoader(application)
     private val weatherRepo by lazy { WeatherRepository(application) }
@@ -268,25 +274,32 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     val dizzy: StateFlow<Boolean> = _dizzy.asStateFlow()
     private val _photoCountdown = MutableStateFlow<Int?>(null)
     val photoCountdown: StateFlow<Int?> = _photoCountdown.asStateFlow()
-    private val _openChatSignal = MutableStateFlow(0L)
-    val openChatSignal: StateFlow<Long> = _openChatSignal.asStateFlow()
+    private val _wakeConversationStage = MutableStateFlow(WakeConversationStage.IDLE)
+    val wakeConversationStage: StateFlow<WakeConversationStage> = _wakeConversationStage.asStateFlow()
+    private val _wakeConversationPartial = MutableStateFlow("")
+    val wakeConversationPartial: StateFlow<String> = _wakeConversationPartial.asStateFlow()
     private val _chatListening = MutableStateFlow(false)
     val chatListening: StateFlow<Boolean> = _chatListening.asStateFlow()
+    private val _chatActive = MutableStateFlow(false)
+    val chatActive: StateFlow<Boolean> = _chatActive.asStateFlow()
+    private val _ttsGenerating = MutableStateFlow(false)
+    val ttsGenerating: StateFlow<Boolean> = _ttsGenerating.asStateFlow()
 
-    private val _liveActive = MutableStateFlow(false)
-    val liveActive: StateFlow<Boolean> = _liveActive.asStateFlow()
-    private val _liveStatus = MutableStateFlow("")
-    val liveStatus: StateFlow<String> = _liveStatus.asStateFlow()
-    private val _liveError = MutableStateFlow<String?>(null)
-    val liveError: StateFlow<String?> = _liveError.asStateFlow()
-    private val _liveAmplitude = MutableStateFlow(0f)
-    val liveAmplitude: StateFlow<Float> = _liveAmplitude.asStateFlow()
-    private val _liveUserText = MutableStateFlow("")
-    val liveUserText: StateFlow<String> = _liveUserText.asStateFlow()
-    private val _liveAiText = MutableStateFlow("")
-    val liveAiText: StateFlow<String> = _liveAiText.asStateFlow()
-    private val _liveElapsed = MutableStateFlow(0)
-    val liveElapsed: StateFlow<Int> = _liveElapsed.asStateFlow()
+    private val live = LiveSessionManager(
+        context = app,
+        scope = viewModelScope,
+        onExecuteTool = { name, args -> executeTool(name, args) },
+        onUsage = { calls, seconds -> recordLiveUsage(calls, seconds) },
+        onUserActivity = { touch() },
+        onStateChanged = { syncMicState() }
+    )
+    val liveActive: StateFlow<Boolean> = live.active
+    val liveStatus: StateFlow<String> = live.status
+    val liveError: StateFlow<String?> = live.error
+    val liveAmplitude: StateFlow<Float> = live.amplitude
+    val liveUserText: StateFlow<String> = live.userText
+    val liveAiText: StateFlow<String> = live.aiText
+    val liveElapsed: StateFlow<Int> = live.elapsed
 
     private val _alarmStatus = MutableStateFlow("")
     val alarmStatus: StateFlow<String> = _alarmStatus.asStateFlow()
@@ -323,10 +336,6 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
         onGesture = { gesture -> handleGesture(gesture) }
     )
 
-    private var liveClient: GeminiLiveClient? = null
-    private var liveStartedAt = 0L
-    private var lastLiveActivity = 0L
-    private var liveElapsedRecorded = false
     private var pcReceiverRegistered = false
     private var companionReceiver: BroadcastReceiver? = null
     private var lastIdentityPersonId = -1L
@@ -353,6 +362,8 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     private var tickCount = 0
     private var lastLiveResumeTry = 0L
     private var chatListeningFlag = false
+    private var chatActiveFlag = false
+    private var appForeground = true
     private var lastFaceSeenAt = 0L
     private var moodBeforeAutoNight: LooiMood? = null
     private var photoJob: Job? = null
@@ -365,8 +376,11 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
             appendMessage(newMessage(false, greeting))
         }
         lastInteraction = SystemClock.elapsedRealtime()
+        LooiLog.i("ViewModel", "Estado carregado: ${_facts.value.size} memórias, ${_messages.value.size} mensagens, ${_agenda.value.size} agenda")
         startAutonomousLoop()
         initCompanion()
+        observeMicState()
+        syncMicState()
     }
 
     private fun loadThoughtState() {
@@ -401,9 +415,9 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
         ChatMessage(nextId(), fromUser, text, System.currentTimeMillis())
 
     private fun appendMessage(msg: ChatMessage) {
-        val updated = (_messages.value + msg).takeLast(BrainStore.MAX_STORED_MESSAGES)
+        val updated = (_messages.value + msg).takeLast(BrainCodec.MAX_STORED_MESSAGES)
         _messages.value = updated
-        brainStore.saveConversation(updated)
+        db.saveConversation(updated)
     }
 
     private fun touch() {
@@ -575,6 +589,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     private fun stopSpeech() {
         charonJob?.cancel()
         charonJob = null
+        _ttsGenerating.value = false
         stopAudio()
         stopLocalTts()
         _speaking.value = false
@@ -778,6 +793,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
         if (clean.isEmpty()) return
         lastSpokenText = clean
         stopSpeech()
+        _ttsGenerating.value = false
         val settings = _settings.value
         val moodAtStart = _mood.value
         val style = Personality.ttsStyle(moodAtStart, _behavior.value)
@@ -807,11 +823,13 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             val apiKey = settings.apiKey
+            _ttsGenerating.value = true
             charonJob = viewModelScope.launch {
                 try {
                     val audio = withContext(Dispatchers.IO) {
                         GeminiClient.speak(apiKey, clean, style, voice)
                     }
+                    _ttsGenerating.value = false
                     if (_muted.value || !_settings.value.charonVoice) return@launch
                     recordTtsUsage(clean, audio)
                     resetCharonCooldown()
@@ -826,6 +844,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    _ttsGenerating.value = false
                     if (_muted.value) return@launch
                     charonConsecutiveFails++
                     val cooldownActivated = charonConsecutiveFails >= CHARON_FAIL_THRESHOLD
@@ -926,7 +945,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
         val updated = Brain.mergeFacts(current, drafts, { id++ })
         if (updated == current) return false
         _facts.value = updated
-        brainStore.saveFacts(updated)
+        db.saveFacts(updated)
         return true
     }
 
@@ -1001,7 +1020,9 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 val s = _settings.value
-                val canProactive = !quiet && faceRecentlyPresent() && !_liveActive.value && !_chatListening.value && !_muted.value && !_speaking.value
+                val canProactive = !quiet && faceRecentlyPresent() && !live.active.value && !_chatListening.value &&
+                    !_muted.value && !_speaking.value && !_ttsGenerating.value &&
+                    _wakeConversationStage.value == WakeConversationStage.IDLE
                 if (canProactive && s.proactivity && s.aiReady && idle >= 30_000 && idle < IDLE_SLEEP_MS && canThoughtNow(now)) {
                     requestThought()
                     continue
@@ -1332,7 +1353,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
         val updated = current.filterNot { it.id == id }
         if (updated.size == current.size) return
         _facts.value = updated
-        brainStore.saveFacts(updated)
+        db.saveFacts(updated)
     }
 
     private fun addAgendaInternal(text: String): AgendaItem? {
@@ -1341,7 +1362,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
         val item = AgendaItem(nextAgendaId++, clean.take(160))
         val updated = _agenda.value + item
         _agenda.value = updated
-        store.saveAgenda(updated)
+        db.saveAgenda(updated)
         return item
     }
 
@@ -1360,13 +1381,14 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
         val updated = current.filterNot { it.id == id }
         if (updated.size == current.size) return
         _agenda.value = updated
-        store.saveAgenda(updated)
+        db.saveAgenda(updated)
     }
 
     fun toggleMute() {
         _muted.value = !_muted.value
         if (_muted.value) {
             stopSpeech()
+            if (wakeState.active) finishWakeConversation()
         }
     }
 
@@ -1376,7 +1398,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearLiveError() {
-        _liveError.value = null
+        live.clearError()
     }
 
     fun sendMessage(raw: String) {
@@ -1523,7 +1545,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearConversation() {
-        brainStore.clearConversation()
+        db.clearConversation()
         _messages.value = emptyList()
     }
 
@@ -1859,12 +1881,345 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleWakeWord(text: String?) {
-        if (effectiveNight() || _liveActive.value) return
+        if (effectiveNight() || live.active.value) return
+        if (chatActiveFlag || wakeState.active) return
+        if (_muted.value) {
+            touch()
+            _wakeNotice.value = "Estou no mudo. Desative o mudo para eu responder por voz."
+            return
+        }
         cancelAi()
         touch()
         stopSpeech()
         playSfx(Sfx.WAKE)
-        _openChatSignal.value = System.currentTimeMillis()
+        beginWakeConversation(WakePhraseMatcher.extractCommand(text.orEmpty()))
+    }
+
+    private fun beginWakeConversation(initialCommand: String) {
+        wakeConversationId++
+        wakeListenGeneration++
+        wakeReplyJob?.cancel()
+        wakeReplyJob = null
+        wakeTimeoutJob?.cancel()
+        wakeTimeoutJob = null
+        wakeRecognizerJob?.cancel()
+        wakeRecognizerJob = null
+        stopWakeRecognizer()
+        _wakeConversationPartial.value = ""
+        if (initialCommand.isNotBlank()) {
+            sendWakeCommand(initialCommand)
+            return
+        }
+        wakeState = WakeConversationState().start(SystemClock.uptimeMillis())
+        publishWakeConversation()
+        startWakeTimeoutWatcher()
+        startWakeRecognizerSoon()
+    }
+
+    private fun sendWakeCommand(raw: String) {
+        val command = raw.trim()
+        if (command.isEmpty()) return
+        val conversationId = wakeConversationId
+        wakeListenGeneration++
+        wakeTimeoutJob?.cancel()
+        wakeTimeoutJob = null
+        wakeRecognizerJob?.cancel()
+        wakeRecognizerJob = null
+        stopWakeRecognizer()
+        _wakeConversationPartial.value = ""
+        wakeState = WakeConversationState().commandCaptured()
+        publishWakeConversation()
+        val startedAt = SystemClock.uptimeMillis()
+        wakeReplyJob?.cancel()
+        wakeReplyJob = viewModelScope.launch {
+            sendMessage(command)
+            var quietSince = 0L
+            while (conversationId == wakeConversationId && wakeState.stage == WakeConversationStage.BUSY) {
+                val now = SystemClock.uptimeMillis()
+                val busy = _thinking.value || _ttsGenerating.value || _speaking.value
+                if (busy) {
+                    quietSince = 0L
+                } else {
+                    if (quietSince == 0L) quietSince = now
+                    if (now - startedAt >= REPLY_MIN_SETTLE_MS && now - quietSince >= REPLY_QUIET_MS) break
+                }
+                if (now - startedAt > WAKE_REPLY_TIMEOUT_MS) break
+                delay(50L)
+            }
+            if (conversationId != wakeConversationId || wakeState.stage != WakeConversationStage.BUSY) return@launch
+            wakeReplyJob = null
+            if (_muted.value || effectiveNight()) {
+                finishWakeConversation()
+                return@launch
+            }
+            val now = SystemClock.uptimeMillis()
+            val next = wakeState.replyFinished(
+                continuous = _settings.value.continuousConversation,
+                now = now,
+                windowMs = WakeConversationState.FOLLOW_UP_WINDOW_MS
+            )
+            if (next.followUp) {
+                wakeState = next
+                publishWakeConversation()
+                startWakeTimeoutWatcher()
+                startWakeRecognizerSoon(WAKE_FOLLOW_UP_DELAY_MS)
+            } else {
+                finishWakeConversation()
+            }
+        }
+    }
+
+    private fun publishWakeConversation() {
+        _wakeConversationStage.value = wakeState.stage
+        syncMicState()
+    }
+
+    private fun finishWakeConversation() {
+        wakeConversationId++
+        wakeListenGeneration++
+        wakeReplyJob?.cancel()
+        wakeReplyJob = null
+        wakeTimeoutJob?.cancel()
+        wakeTimeoutJob = null
+        wakeRecognizerJob?.cancel()
+        wakeRecognizerJob = null
+        releaseWakeRecognizer()
+        wakeState = WakeConversationState()
+        _wakeConversationStage.value = WakeConversationStage.IDLE
+        _wakeConversationPartial.value = ""
+        syncMicState()
+    }
+
+    private fun failWakeConversation(message: String) {
+        _wakeNotice.value = message
+        finishWakeConversation()
+    }
+
+    fun cancelWakeConversation() {
+        if (!wakeState.active) return
+        val wasBusy = wakeState.stage == WakeConversationStage.BUSY
+        finishWakeConversation()
+        if (wasBusy) {
+            stopSpeech()
+            cancelAi()
+        }
+    }
+
+    fun interruptWakeSpeaking() {
+        if (wakeState.stage != WakeConversationStage.BUSY || !_settings.value.bargeIn) return
+        wakeReplyJob?.cancel()
+        wakeReplyJob = null
+        wakeListenGeneration++
+        wakeRecognizerJob?.cancel()
+        wakeRecognizerJob = null
+        wakeTimeoutJob?.cancel()
+        wakeTimeoutJob = null
+        releaseWakeRecognizer()
+        interruptSpeaking()
+        _wakeConversationPartial.value = ""
+        wakeState = wakeState.bargeIn(SystemClock.uptimeMillis(), WakeConversationState.LISTEN_WINDOW_MS)
+        if (!wakeState.listening) return
+        publishWakeConversation()
+        startWakeTimeoutWatcher()
+        startWakeRecognizerSoon(80L)
+    }
+
+    private fun startWakeTimeoutWatcher() {
+        wakeTimeoutJob?.cancel()
+        wakeTimeoutJob = viewModelScope.launch {
+            while (wakeState.listening) {
+                if (wakeState.isExpired(SystemClock.uptimeMillis())) {
+                    wakeTimeoutJob = null
+                    finishWakeConversation()
+                    return@launch
+                }
+                delay(80L)
+            }
+        }
+    }
+
+    private fun startWakeRecognizerSoon(delayMs: Long = 0L) {
+        wakeRecognizerJob?.cancel()
+        val generation = ++wakeListenGeneration
+        wakeRecognizerJob = viewModelScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            startWakeRecognizerNow(generation)
+        }
+    }
+
+    private fun scheduleWakeRestart(delayMs: Long) {
+        val generation = wakeListenGeneration
+        wakeRecognizerJob?.cancel()
+        wakeRecognizerJob = viewModelScope.launch {
+            delay(delayMs)
+            if (generation != wakeListenGeneration || !wakeState.listening) return@launch
+            if (wakeState.isExpired(SystemClock.uptimeMillis())) {
+                finishWakeConversation()
+                return@launch
+            }
+            startWakeRecognizerNow(generation)
+        }
+    }
+
+    private suspend fun startWakeRecognizerNow(generation: Int) {
+        if (generation != wakeListenGeneration || !wakeState.listening) return
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            failWakeConversation("Permita o microfone para eu te ouvir.")
+            return
+        }
+        val releaseDeadline = SystemClock.uptimeMillis() + 900L
+        while (MicCoordinator.wakeMicHeld && SystemClock.uptimeMillis() < releaseDeadline) delay(20L)
+        if (generation != wakeListenGeneration || !wakeState.listening) return
+        if (MicCoordinator.wakeMicHeld) {
+            failWakeConversation("Microfone ainda ocupado. Chame o LOOI de novo em instantes.")
+            return
+        }
+        val recognizer = ensureWakeRecognizer()
+        if (recognizer == null) {
+            failWakeConversation("Reconhecimento de voz indisponível neste aparelho.")
+            return
+        }
+        try {
+            recognizer.cancel()
+        } catch (_: Exception) {
+        }
+        if (generation != wakeListenGeneration || !wakeState.listening) return
+        try {
+            recognizer.startListening(wakeListenIntent())
+        } catch (_: Exception) {
+            _wakeConversationPartial.value = ""
+            if (wakeState.isExpired(SystemClock.uptimeMillis())) finishWakeConversation()
+            else scheduleWakeRestart(350L)
+        }
+    }
+
+    private fun ensureWakeRecognizer(): SpeechRecognizer? {
+        wakeRecognizer?.let { return it }
+        if (!SpeechRecognizer.isRecognitionAvailable(app)) return null
+        val created = runCatching { SpeechRecognizer.createSpeechRecognizer(app) }.getOrNull() ?: return null
+        created.setRecognitionListener(wakeRecognitionListener)
+        wakeRecognizer = created
+        return created
+    }
+
+    private fun stopWakeRecognizer() {
+        try {
+            wakeRecognizer?.cancel()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseWakeRecognizer() {
+        val recognizer = wakeRecognizer
+        wakeRecognizer = null
+        if (recognizer != null) {
+            try {
+                recognizer.cancel()
+            } catch (_: Exception) {
+            }
+            try {
+                recognizer.destroy()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun wakeListenIntent(): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "pt-BR")
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, app.packageName)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+    }
+
+    private fun handleWakeHeard(raw: String) {
+        if (!wakeState.listening) return
+        _wakeConversationPartial.value = ""
+        val extracted = WakePhraseMatcher.extractCommand(raw)
+        val command = when {
+            extracted.isNotBlank() -> extracted
+            WakePhraseMatcher.matches(raw) -> ""
+            else -> raw.trim()
+        }
+        if (command.isBlank()) {
+            val stage = if (wakeState.followUp) WakeConversationStage.FOLLOW_UP else WakeConversationStage.LISTENING
+            wakeState = wakeState.resetDeadline(stage, SystemClock.uptimeMillis(), WakeConversationState.LISTEN_WINDOW_MS)
+            publishWakeConversation()
+            startWakeTimeoutWatcher()
+            startWakeRecognizerSoon(180L)
+            return
+        }
+        sendWakeCommand(command)
+    }
+
+    private fun handleWakeNoMatch() {
+        if (!wakeState.listening) return
+        if (wakeState.isExpired(SystemClock.uptimeMillis())) {
+            finishWakeConversation()
+            return
+        }
+        scheduleWakeRestart(220L)
+    }
+
+    private val wakeRecognitionListener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {
+            if (wakeState.listening) wakeState = wakeState.speechDetected(SystemClock.uptimeMillis())
+        }
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            if (!wakeState.listening) return
+            val text = partialResults
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+                .orEmpty()
+                .trim()
+            if (text.isEmpty()) return
+            wakeState = wakeState.speechDetected(SystemClock.uptimeMillis())
+            _wakeConversationPartial.value = text
+        }
+
+        override fun onResults(results: Bundle?) {
+            if (!wakeState.listening) return
+            val text = results
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+                .orEmpty()
+                .trim()
+            _wakeConversationPartial.value = ""
+            if (text.isEmpty()) {
+                handleWakeNoMatch()
+                return
+            }
+            handleWakeHeard(text)
+        }
+
+        override fun onError(error: Int) {
+            if (error == SpeechRecognizer.ERROR_CLIENT) return
+            if (!wakeState.listening) return
+            _wakeConversationPartial.value = ""
+            val now = SystemClock.uptimeMillis()
+            when (error) {
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                    failWakeConversation("Permita o microfone para eu te ouvir.")
+                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                    failWakeConversation("Sem conexão para reconhecer a voz. Tente de novo ou use o chat.")
+                SpeechRecognizer.ERROR_AUDIO -> failWakeConversation("Deu um probleminha no microfone.")
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                    releaseWakeRecognizer()
+                    if (wakeState.isExpired(now)) finishWakeConversation() else scheduleWakeRestart(350L)
+                }
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> handleWakeNoMatch()
+                else -> if (wakeState.isExpired(now)) finishWakeConversation() else scheduleWakeRestart(350L)
+            }
+        }
     }
 
     private fun startWakeIfPermitted() {
@@ -1886,14 +2241,60 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     fun setChatListening(active: Boolean) {
         chatListeningFlag = active
         _chatListening.value = active
-        WakeWordService.setAssistantBusy(active || _speaking.value || _thinking.value || _liveActive.value)
+        syncMicState()
+    }
+
+    fun setChatActive(active: Boolean) {
+        chatActiveFlag = active
+        if (!active) {
+            chatListeningFlag = false
+            _chatListening.value = false
+        }
+        recomputeChatActive()
+    }
+
+    private fun recomputeChatActive() {
+        _chatActive.value = chatActiveFlag && appForeground
+        syncMicState()
+    }
+
+    private fun observeMicState() {
+        viewModelScope.launch { _settings.collect { syncMicState() } }
+        viewModelScope.launch { live.active.collect { syncMicState() } }
+        viewModelScope.launch { _ttsGenerating.collect { syncMicState() } }
+        viewModelScope.launch { _speaking.collect { syncMicState() } }
+        viewModelScope.launch { _chatActive.collect { syncMicState() } }
+        viewModelScope.launch { _chatListening.collect { syncMicState() } }
+        viewModelScope.launch { _testingVoice.collect { syncMicState() } }
+        viewModelScope.launch { _thinking.collect { syncMicState() } }
+        viewModelScope.launch { _wakeConversationStage.collect { syncMicState() } }
+    }
+
+    private fun syncMicState() {
+        val granted = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val s = _settings.value
+        MicCoordinator.setState(
+            MicCoordinator.resolve(
+                wakeEnabled = s.wakeWordEnabled,
+                hasMicPermission = granted,
+                liveActive = live.active.value,
+                ttsGenerating = _ttsGenerating.value,
+                speaking = _speaking.value,
+                chatActive = _chatActive.value || _testingVoice.value,
+                chatListening = _chatListening.value,
+                thinking = _thinking.value,
+                wakeConversation = _wakeConversationStage.value != WakeConversationStage.IDLE
+            )
+        )
     }
 
     private fun applySettingsSideEffects(old: LooiSettings, new: LooiSettings) {
         RobotSoundSynth.enabled = new.soundEffects
         cameraController.setPaused(!new.cameraEnabled)
         if (new.wakeWordEnabled != old.wakeWordEnabled) {
-            if (new.wakeWordEnabled) startWakeIfPermitted() else startWakeIfPermitted()
+            if (!new.wakeWordEnabled && wakeState.active) finishWakeConversation()
+            startWakeIfPermitted()
         }
         if (old.briefingEnabled != new.briefingEnabled || old.briefingTime != new.briefingTime) {
             if (new.briefingEnabled) ReminderScheduler.scheduleBriefing(app, new.briefingTime)
@@ -1910,6 +2311,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (new.nightMode && !old.nightMode) {
             stopSpeech()
+            if (wakeState.active) finishWakeConversation()
             behaviorJob?.cancel()
             _behavior.value = null
             if (_mood.value != LooiMood.DORMINDO && _mood.value != LooiMood.SONOLENTO) {
@@ -1970,17 +2372,17 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun canNarrateProactive(): Boolean =
-        !isQuietMode() && !_muted.value && !_thinking.value && !_speaking.value && !_liveActive.value && !_chatListening.value
+        !isQuietMode() && !_muted.value && !_thinking.value && !_speaking.value && !live.active.value &&
+            !_chatListening.value && !_ttsGenerating.value && _wakeConversationStage.value == WakeConversationStage.IDLE
 
     private fun companionTick(tick: Int) {
         val nowWall = System.currentTimeMillis()
         val now = SystemClock.elapsedRealtime()
-        WakeWordService.setAssistantBusy(_speaking.value || _thinking.value || _liveActive.value || _chatListening.value || _testingVoice.value)
-        if (_liveActive.value) {
-            _liveElapsed.value = ((nowWall - liveStartedAt) / 1000L).toInt().coerceAtLeast(0)
-            if (nowWall - lastLiveActivity > 90_000L) {
-                stopLive("Encerrei o modo ao vivo após 90 segundos de silêncio.")
-            } else if (_settings.value.liveVideo && cameraController.cameraActive.value && tick % 2 == 0) {
+        if (live.active.value) {
+            live.updateElapsed()
+            if (!live.stopIfIdle(90_000L, "Encerrei o modo ao vivo após 90 segundos de silêncio.") &&
+                _settings.value.liveVideo && cameraController.cameraActive.value && tick % 2 == 0
+            ) {
                 sendLiveSnapshot()
             }
         }
@@ -2010,7 +2412,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
                 else -> _emotion.value
             }
             updateEmotion(next)
-            if (idleMin > 5f && !isQuietMode() && _behavior.value == null && !_thinking.value && !_speaking.value && !_liveActive.value && _mood.value != LooiMood.DORMINDO && _mood.value != LooiMood.SONOLENTO) {
+            if (idleMin > 5f && !isQuietMode() && _behavior.value == null && !_thinking.value && !_speaking.value && !live.active.value && _mood.value != LooiMood.DORMINDO && _mood.value != LooiMood.SONOLENTO) {
                 val suggested = EmotionEngine.suggestMood(next)
                 if (suggested != _mood.value && (suggested == LooiMood.SOLITARIO || suggested == LooiMood.TRISTE)) {
                     _mood.value = suggested
@@ -2043,44 +2445,29 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun sendLiveSnapshot() {
-        if (_liveActive.value.not() || _settings.value.liveVideo.not()) return
+        if (live.active.value.not() || _settings.value.liveVideo.not()) return
         val bmp = cameraController.snapshotPreview() ?: return
         try {
             val jpeg = bitmapToJpeg(bmp, 384, 60)
-            liveClient?.sendVideoFrame(jpeg)
+            live.sendVideoFrame(jpeg)
         } catch (_: Exception) {
         }
     }
 
-    private fun buildCompanionSystemPrompt(s: LooiSettings, mode: EconomyMode): String {
-        val reminderLines = _reminders.value
-            .filter { !it.completed }
-            .sortedBy { it.triggerAtMillis }
-            .take(8)
-            .map { r -> "${r.title} — ${ReminderParser.formatDate(r.triggerAtMillis)}${if (r.repeatDaily) " (todo dia)" else ""}" }
-        var prompt = Brain.buildSystemPrompt(
-            s,
-            _facts.value,
-            _agenda.value,
-            mode,
-            reminderLines,
-            _friendship.value.summaryLine(),
-            SeasonalEvents.label(_seasonal.value)
+    private fun buildCompanionSystemPrompt(s: LooiSettings, mode: EconomyMode): String =
+        CompanionPrompt.build(
+            settings = s,
+            mode = mode,
+            facts = _facts.value,
+            agenda = _agenda.value,
+            reminders = _reminders.value,
+            friendshipSummary = _friendship.value.summaryLine(),
+            seasonal = _seasonal.value,
+            emotion = _emotion.value,
+            mood = _mood.value,
+            familyNotes = _familyNotes.value,
+            remoteSkillsLoaded = _remoteSkills.value != null
         )
-        val emo = _emotion.value
-        prompt += String.format(
-            Locale.US,
-            "\nEstado emocional interno: valência %.2f, energia %.2f, carinho %.2f, tédio %.2f. Humor atual: %s.",
-            emo.valence, emo.energy, emo.affection, emo.boredom, _mood.value.label
-        )
-        val unreadNotes = _familyNotes.value.filter { !it.read }.take(3)
-        if (unreadNotes.isNotEmpty()) {
-            prompt += "\nRecados da família ainda não lidos: " + unreadNotes.joinToString("; ") { "${it.sender}: ${it.text.take(100)}" } + "."
-        }
-        if (s.cameraEnabled) prompt += "\nA câmera está disponível para você olhar, tirar fotos ou ler textos usando as ferramentas quando o usuário pedir."
-        if (s.remoteSkillsEnabled && _remoteSkills.value != null) prompt += "\nSkills remotas carregadas: use o humor delas quando combinar com a conversa."
-        return prompt
-    }
 
     private fun updateEmotion(state: EmotionState) {
         val clamped = state.clamped()
@@ -2142,6 +2529,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
                 _phrase.value = LooiMood.DORMINDO.phrase
             }
             stopSpeech()
+            if (wakeState.active) finishWakeConversation()
             behaviorJob?.cancel()
             _behavior.value = null
         } else if (!_settings.value.nightMode) {
@@ -2216,29 +2604,34 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun shutdown() {
+        runCatching { finishWakeConversation() }
         runCatching { behaviorJob?.cancel() }
         runCatching { photoJob?.cancel() }
-        runCatching { if (_liveActive.value) stopLive(null) }
+        runCatching { if (live.active.value) stopLive(null) }
         runCatching { stopSpeech() }
         runCatching { cancelAi() }
         runCatching { music.stop() }
         runCatching { PhoneScreenService.stop(app) }
         runCatching { FloatingBubbleService.stop(app) }
         runCatching { WakeWordService.stop(app) }
-        WakeWordService.setAssistantBusy(false)
+        MicCoordinator.reset()
         runCatching { pcBridge.disconnect() }
         runCatching { cameraController.setCaptureAllowed(false) }
     }
 
     fun onAppForeground(foreground: Boolean) {
+        appForeground = foreground
         cameraController.setCaptureAllowed(foreground && _settings.value.cameraEnabled)
         if (foreground) {
             refreshUsage()
             _reminders.value = db.loadReminders()
             ensureFloatingBubble()
+            if (_settings.value.wakeWordEnabled) startWakeIfPermitted()
         } else {
-            setChatListening(false)
+            chatListeningFlag = false
+            _chatListening.value = false
         }
+        recomputeChatActive()
     }
 
     private fun handleFace(signal: FaceSignal) {
@@ -2853,8 +3246,9 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun canSpeakProactivePc(): Boolean =
-        !isQuietMode() && !_muted.value && !_thinking.value && !_speaking.value && !_liveActive.value &&
+        !isQuietMode() && !_muted.value && !_thinking.value && !_speaking.value && !live.active.value &&
             !_chatListening.value && _behavior.value == null && !_testingVoice.value &&
+            !_ttsGenerating.value && _wakeConversationStage.value == WakeConversationStage.IDLE &&
             !_pcReading.value && faceRecentlyPresent() && SystemClock.elapsedRealtime() - lastInteraction > 8_000L
 
     fun checkNews() {
@@ -3481,7 +3875,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 _agenda.value = merged
-                store.saveAgenda(merged)
+                db.saveAgenda(merged)
             }
             root.optJSONArray("reminders")?.let { arr ->
                 for (i in 0 until arr.length()) {
@@ -3541,6 +3935,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
             }
             "Backup importado! $count itens restaurados (chaves e pareamento PC não são alterados)."
         } catch (e: Exception) {
+            LooiLog.e("Backup", "Falha ao importar JSON de backup", e)
             "Não consegui importar o backup: ${e.message ?: "JSON inválido"}"
         }
     }
@@ -3548,18 +3943,19 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------- Live API ----------------
 
     fun startLive() {
-        if (_liveActive.value) return
+        if (live.active.value) return
         val s = _settings.value
-        _liveError.value = null
+        live.clearError()
         if (!s.aiReady) {
-            _liveError.value = "Ative a IA e salve sua chave Gemini para usar o Modo Ao Vivo."
+            live.reportError("Ative a IA e salve sua chave Gemini para usar o Modo Ao Vivo.")
             return
         }
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            _liveError.value = "Permita o microfone para conversar ao vivo."
+            live.reportError("Permita o microfone para conversar ao vivo.")
             return
         }
         touch()
+        if (wakeState.active) finishWakeConversation()
         cancelAi()
         stopSpeech()
         if (_autoNight.value && !s.nightMode) {
@@ -3572,79 +3968,11 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
         val models = listOf(s.liveModel, LooiSettings.MODEL_LIVE, "gemini-3.1-flash-live-preview", "gemini-2.5-flash-native-audio-preview-12-2025").distinct()
         val prompt = buildCompanionSystemPrompt(s, s.economy) +
             "\nModo ao vivo por voz: responda curto, em 1 ou 2 frases, de forma natural e falada, em pt-BR, sem JSON ou markdown. Use as ferramentas quando precisar."
-        _liveUserText.value = ""
-        _liveAiText.value = ""
-        _liveAmplitude.value = 0f
-        _liveStatus.value = "Conectando..."
-        _liveElapsed.value = 0
-        _liveActive.value = true
-        liveStartedAt = System.currentTimeMillis()
-        lastLiveActivity = liveStartedAt
-        liveElapsedRecorded = false
-        var clientRef: GeminiLiveClient? = null
-        val client = GeminiLiveClient(
-            context = app,
-            apiKey = s.apiKey,
-            models = models,
-            systemPrompt = prompt,
-            onReady = { model ->
-                _liveStatus.value = "Ao vivo • $model"
-                _liveError.value = null
-            },
-            onAudioAmplitude = { amp -> if (_liveActive.value) _liveAmplitude.value = amp.coerceIn(0f, 1f) },
-            onUserTranscript = { text ->
-                if (text.isNotBlank()) { _liveUserText.value = text.take(300); lastLiveActivity = System.currentTimeMillis(); touch() }
-            },
-            onModelTranscript = { text ->
-                if (text.isNotBlank()) { _liveAiText.value = text.take(600); lastLiveActivity = System.currentTimeMillis() }
-            },
-            onActivity = { lastLiveActivity = System.currentTimeMillis() },
-            onError = { msg -> if (_liveActive.value) _liveError.value = msg },
-            onClosed = { reason ->
-                if (liveClient === clientRef) {
-                    liveClient = null
-                    if (_liveActive.value) {
-                        _liveActive.value = false
-                        _liveAmplitude.value = 0f
-                        _liveStatus.value = ""
-                        recordLiveOnce()
-                        _liveError.value = reason
-                    }
-                }
-            },
-            onToolCall = { _, name, args, respond ->
-                lastLiveActivity = System.currentTimeMillis()
-                viewModelScope.launch {
-                    val result = executeTool(name, args)
-                    respond(result)
-                }
-            },
-            voiceName = s.voiceName
-        )
-        clientRef = client
-        liveClient = client
-        WakeWordService.setAssistantBusy(true)
-        client.connect()
+        live.start(s.apiKey, models, prompt, s.voiceName)
     }
 
     fun stopLive(message: String? = null) {
-        val client = liveClient
-        liveClient = null
-        val wasActive = _liveActive.value
-        _liveActive.value = false
-        _liveAmplitude.value = 0f
-        _liveStatus.value = ""
-        if (wasActive) recordLiveOnce()
-        if (message != null) _liveError.value = message
-        try { client?.close() } catch (_: Exception) {}
-        WakeWordService.setAssistantBusy(false)
-    }
-
-    private fun recordLiveOnce() {
-        if (liveElapsedRecorded) return
-        liveElapsedRecorded = true
-        val secs = ((System.currentTimeMillis() - liveStartedAt) / 1000L).toInt().coerceAtLeast(1)
-        recordLiveUsage(1, secs)
+        live.stop(message)
     }
 
     // ---------------- Ferramentas da IA ----------------
@@ -3722,7 +4050,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         if (kept.size == current.size) jErr("Não encontrei essa memória.") else {
                             _facts.value = kept
-                            brainStore.saveFacts(kept)
+                            db.saveFacts(kept)
                             jOk("removed" to (current.size - kept.size))
                         }
                     }
@@ -3868,6 +4196,7 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        runCatching { finishWakeConversation() }
         behaviorJob?.cancel()
         aiJob?.cancel()
         weatherJob?.cancel()
@@ -3895,5 +4224,9 @@ class LooiViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_AUTO_DREAM_DAY = "auto_dream_day"
         private const val CHARON_FAIL_THRESHOLD = 3
         private const val CHARON_COOLDOWN_MS = 30_000L
+        private const val WAKE_REPLY_TIMEOUT_MS = 180_000L
+        private const val REPLY_MIN_SETTLE_MS = 450L
+        private const val REPLY_QUIET_MS = 400L
+        private const val WAKE_FOLLOW_UP_DELAY_MS = 180L
     }
 }
